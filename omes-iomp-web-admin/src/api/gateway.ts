@@ -70,16 +70,27 @@ export function normalizeProtocol(protocol?: string): string {
 
 export function isMqttProtocol(protocol?: string): boolean {
   const p = normalizeProtocol(protocol)
-  return p === 'mqtt' || p === 'tc_mqtt'
+  return p === 'mqtt' || p === 'tc_mqtt' || p === 'dgw_mqtt'
 }
 
-/** 只有普通 MQTT 把解析方式写在 params.parse；TC_MQTT 仍用固定规则。 */
+/** 只有普通 MQTT 把解析方式写在 params.parse；TC_MQTT / DGW_MQTT 用各自固定规则。 */
 export function isConfigurableMqtt(protocol?: string): boolean {
   return normalizeProtocol(protocol) === 'mqtt'
 }
 
+/** HTTP 轮询版 DGW */
 export function isDgwProtocol(protocol?: string): boolean {
   return normalizeProtocol(protocol) === 'dgw'
+}
+
+/** MQTT 北向版 DGW */
+export function isDgwMqttProtocol(protocol?: string): boolean {
+  return normalizeProtocol(protocol) === 'dgw_mqtt'
+}
+
+/** 设备绑定：DGW / DGW_MQTT 共用点位目录 */
+export function isDgwFamilyProtocol(protocol?: string): boolean {
+  return isDgwProtocol(protocol) || isDgwMqttProtocol(protocol)
 }
 
 export function needsGatewayAuth(protocol?: string): boolean {

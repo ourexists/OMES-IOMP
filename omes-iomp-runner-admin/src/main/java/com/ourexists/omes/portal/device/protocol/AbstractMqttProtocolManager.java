@@ -4,6 +4,8 @@
 
 package com.ourexists.omes.portal.device.protocol;
 
+import com.alibaba.fastjson2.JSONObject;
+import com.ourexists.era.framework.core.exceptions.BusinessException;
 import com.ourexists.era.framework.core.user.UserContext;
 import com.ourexists.omes.device.core.equip.protocol.ProtocolConnect;
 import com.ourexists.omes.device.core.equip.protocol.ProtocolManager;
@@ -24,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 统一 MQTT 订阅管理器：根据网关配置动态创建/销毁订阅连接，支持启停控制。
  * 使用 Eclipse Paho 原生 MqttClient，避免 Spring Integration 适配器导致的“一连接/一收消息就断”问题。
+ * 回写：params.write.enabled=true 时向 write.topic 发布；子类可改载荷。
  */
 @Slf4j
 public abstract class AbstractMqttProtocolManager implements ProtocolManager {
@@ -34,6 +37,9 @@ public abstract class AbstractMqttProtocolManager implements ProtocolManager {
 
     /** key: gatewayId，value: 该网关的 MqttClient */
     private final Map<String, MqttClient> connectionMap = new ConcurrentHashMap<>();
+
+    /** 启动时快照，供 write 读 params */
+    private final Map<String, ProtocolConnect> connectSnapshotMap = new ConcurrentHashMap<>();
 
     private final ConnectLink link = new ConnectLink();
 
@@ -99,12 +105,14 @@ public abstract class AbstractMqttProtocolManager implements ProtocolManager {
         String key = gw.getId();
         if (connectionMap.containsKey(key)) {
             log.debug("Connection already exists for gateway: {}", key);
+            connectSnapshotMap.put(key, gw);
             return true;
         }
         try {
             UserContext.defaultTenant();
             MqttClient client = createAndConnect(gw);
             connectionMap.put(key, client);
+            connectSnapshotMap.put(key, gw);
             log.info("MQTT subscription started for gateway: {} topic: {}", gw.getServerName(), gw.getTopic());
             return true;
         } catch (Exception e) {
@@ -119,6 +127,7 @@ public abstract class AbstractMqttProtocolManager implements ProtocolManager {
             return false;
         }
         link.clear(gatewayId);
+        connectSnapshotMap.remove(gatewayId);
         MqttClient client = connectionMap.remove(gatewayId);
         if (client == null) {
             log.debug("No connection found for gateway: {}", gatewayId);
@@ -135,6 +144,53 @@ public abstract class AbstractMqttProtocolManager implements ProtocolManager {
             log.error("Error stopping MQTT client {}: {}", gatewayId, e.getMessage(), e);
             return true;
         }
+    }
+
+    @Override
+    public boolean write(String connectId, String address, Object value) {
+        ProtocolConnect connect = connectSnapshot(connectId);
+        if (connect == null) {
+            throw new BusinessException(protocol() + " 网关未启动或不存在");
+        }
+        MqttWriteConfig writeConfig = MqttWriteConfig.from(connect.getParams());
+        if (!writeConfig.isEnabled()) {
+            throw new BusinessException(protocol() + " 未开启 MQTT 回写（params.write.enabled）");
+        }
+        String writeTopic = resolveWriteTopic(connect, writeConfig);
+        if (!StringUtils.hasText(writeTopic)) {
+            throw new BusinessException(protocol() + " 回写主题未配置（params.write.topic）");
+        }
+        byte[] payload = buildWritePayload(connect, address, value);
+        if (payload == null || payload.length == 0) {
+            return false;
+        }
+        // shortcut: 未等 ack，以 publish 成功为准
+        boolean ok = publish(connectId, writeTopic, payload);
+        if (!ok) {
+            throw new BusinessException(protocol() + " 回写发布失败，请确认 Broker 已连接");
+        }
+        return true;
+    }
+
+    /** 默认载荷：{address,value}；DGW 等可覆盖。 */
+    protected byte[] buildWritePayload(ProtocolConnect connect, String address, Object value) {
+        JSONObject body = new JSONObject();
+        body.put("address", address);
+        body.put("value", value);
+        return body.toJSONString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** 是否允许空 topic 时用 DGW 默认模板（仅 DGW_MQTT）。 */
+    protected boolean useDgwWriteTopicDefault() {
+        return false;
+    }
+
+    protected String resolveWriteTopic(ProtocolConnect connect, MqttWriteConfig writeConfig) {
+        return writeConfig.resolveTopic(useDgwWriteTopicDefault());
+    }
+
+    protected ProtocolConnect connectSnapshot(String connectId) {
+        return connectId == null ? null : connectSnapshotMap.get(connectId);
     }
 
     private MqttClient createAndConnect(ProtocolConnect gw) throws MqttException {
@@ -215,6 +271,29 @@ public abstract class AbstractMqttProtocolManager implements ProtocolManager {
             throw e instanceof MqttException ? (MqttException) e : new MqttException(e);
         }
         return client;
+    }
+
+    /**
+     * 向已连接的网关 Broker 发布消息（写点下行等）。
+     */
+    protected boolean publish(String connectId, String topic, byte[] payload) {
+        if (!StringUtils.hasText(connectId) || !StringUtils.hasText(topic) || payload == null) {
+            return false;
+        }
+        MqttClient client = connectionMap.get(connectId);
+        if (client == null || !client.isConnected()) {
+            log.warn("MQTT publish skipped: client not connected, connectId={}", connectId);
+            return false;
+        }
+        try {
+            MqttMessage message = new MqttMessage(payload);
+            message.setQos(1);
+            client.publish(topic.trim(), message);
+            return true;
+        } catch (MqttException e) {
+            log.error("MQTT publish failed connectId={} topic={}: {}", connectId, topic, e.getMessage());
+            return false;
+        }
     }
 
     @Override

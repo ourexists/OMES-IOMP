@@ -49,9 +49,14 @@ public class DgwCatalogService {
         if (gateway == null) {
             throw new BusinessException("网关不存在");
         }
-        if (gateway.getProtocol() == null || !"DGW".equalsIgnoreCase(gateway.getProtocol())) {
-            throw new BusinessException("当前网关不是 DGW");
+        if (!DgwHttpConnectSupport.isDgwFamily(gateway.getProtocol())) {
+            throw new BusinessException("当前网关不是 DGW / DGW_MQTT");
         }
-        return GatewayRuntimeService.toConnect(gateway);
+        ProtocolConnect connect = GatewayRuntimeService.toConnect(gateway);
+        try {
+            return DgwHttpConnectSupport.httpConnect(connect);
+        } catch (IllegalStateException e) {
+            throw new BusinessException(e.getMessage());
+        }
     }
 }

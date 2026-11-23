@@ -12,6 +12,7 @@ import {
   fetchGatewayById,
   fetchGatewayProtocols,
   isConfigurableMqtt,
+  isDgwMqttProtocol,
   isDgwProtocol,
   isMqttProtocol,
   needsGatewayAuth,
@@ -53,6 +54,10 @@ const formState = reactive({
   timeField: 'time',
   codeField: 'code',
   groups: [] as { array: string; prefix: string }[],
+  httpUri: '',
+  writeEnabled: false,
+  gatewayId: '',
+  writeCommandTopic: '',
 })
 
 const rawParams = ref('')
@@ -60,15 +65,17 @@ const rawParams = ref('')
 const showMqttFields = computed(() => isMqttProtocol(formState.protocol))
 const showParseConfig = computed(() => isConfigurableMqtt(formState.protocol))
 const showDgwFields = computed(() => isDgwProtocol(formState.protocol))
+const showDgwMqttFields = computed(() => isDgwMqttProtocol(formState.protocol))
 const showAuthFields = computed(() => needsGatewayAuth(formState.protocol))
 const topicRequired = computed(() => showMqttFields.value)
-const uriPlaceholder = computed(() =>
-  showDgwFields.value ? t('gatewayPage.dgwUriPlaceholder') : t('gatewayPage.uriPlaceholder'),
-)
-
-const protocolLabel = computed(() => {
-  const hit = protocolOptions.value.find((p) => p.id === formState.protocol)
-  return hit?.name || formState.protocol || '-'
+const uriPlaceholder = computed(() => {
+  if (showDgwMqttFields.value) {
+    return t('gatewayPage.dgwMqttUriPlaceholder')
+  }
+  if (showDgwFields.value) {
+    return t('gatewayPage.dgwUriPlaceholder')
+  }
+  return t('gatewayPage.uriPlaceholder')
 })
 
 async function loadProtocols() {
@@ -96,6 +103,10 @@ function resetParse() {
   formState.timeField = 'time'
   formState.codeField = 'code'
   formState.groups = []
+  formState.httpUri = ''
+  formState.writeEnabled = isDgwMqttProtocol(formState.protocol)
+  formState.gatewayId = ''
+  formState.writeCommandTopic = ''
 }
 
 function applyParams(params?: GatewayRecord['params']) {
@@ -105,9 +116,21 @@ function applyParams(params?: GatewayRecord['params']) {
   let timeField = 'time'
   let codeField = 'code'
   let groups: { array: string; prefix: string }[] = []
+  let httpUri = ''
+  let writeEnabled = false
+  let gatewayId = ''
+  let writeCommandTopic = ''
   if (rawParams.value) {
     try {
-      const root = JSON.parse(rawParams.value) as { parse?: Record<string, unknown> }
+      const root = JSON.parse(rawParams.value) as {
+        parse?: Record<string, unknown>
+        httpUri?: unknown
+        http?: { uri?: unknown }
+        write?: { enabled?: unknown; topic?: unknown; writeCommandTopic?: unknown; gatewayId?: unknown }
+        writeEnabled?: unknown
+        gatewayId?: unknown
+        writeCommandTopic?: unknown
+      }
       const parse = root?.parse
       if (parse && typeof parse === 'object') {
         mode = parse.mode === 'grouped' ? 'grouped' : 'flat'
@@ -126,6 +149,32 @@ function applyParams(params?: GatewayRecord['params']) {
             })
         }
       }
+      if (root?.httpUri != null) {
+        httpUri = String(root.httpUri || '')
+      } else if (root?.http && typeof root.http === 'object' && root.http.uri != null) {
+        httpUri = String(root.http.uri || '')
+      }
+      const write = root?.write
+      if (write && typeof write === 'object') {
+        writeEnabled = write.enabled === true || write.enabled === 'true'
+        if (write.topic != null) {
+          writeCommandTopic = String(write.topic || '')
+        } else if (write.writeCommandTopic != null) {
+          writeCommandTopic = String(write.writeCommandTopic || '')
+        }
+        if (write.gatewayId != null) {
+          gatewayId = String(write.gatewayId || '')
+        }
+      }
+      if (root?.writeEnabled != null) {
+        writeEnabled = root.writeEnabled === true || root.writeEnabled === 'true'
+      }
+      if (!gatewayId && root?.gatewayId != null) {
+        gatewayId = String(root.gatewayId || '')
+      }
+      if (!writeCommandTopic && root?.writeCommandTopic != null) {
+        writeCommandTopic = String(root.writeCommandTopic || '')
+      }
     } catch {
       // 保留原始 params，表单按平铺显示
     }
@@ -135,9 +184,66 @@ function applyParams(params?: GatewayRecord['params']) {
   formState.codeField = codeField
   formState.groups = groups
   formState.parseMode = mode
+  formState.httpUri = httpUri
+  formState.writeEnabled = writeEnabled
+  formState.gatewayId = gatewayId
+  formState.writeCommandTopic = writeCommandTopic
+}
+
+function applyWriteParams(root: Record<string, unknown>) {
+  const write: Record<string, unknown> = { enabled: formState.writeEnabled }
+  const topic = formState.writeCommandTopic.trim()
+  if (topic) {
+    write.topic = topic
+  }
+  const gatewayId = formState.gatewayId.trim()
+  if (gatewayId) {
+    write.gatewayId = gatewayId
+  }
+  root.write = write
+  delete root.writeEnabled
+  delete root.writeCommandTopic
+  delete root.gatewayId
 }
 
 function buildParams(): string | undefined {
+  if (isDgwMqttProtocol(formState.protocol)) {
+    let root: Record<string, unknown> = {}
+    if (rawParams.value) {
+      try {
+        const parsed = JSON.parse(rawParams.value) as unknown
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          root = parsed as Record<string, unknown>
+        }
+      } catch {
+        root = {}
+      }
+    }
+    const httpUri = formState.httpUri.trim()
+    if (httpUri) {
+      root.httpUri = httpUri
+    } else {
+      delete root.httpUri
+    }
+    applyWriteParams(root)
+    return Object.keys(root).length ? JSON.stringify(root) : undefined
+  }
+  if (isMqttProtocol(formState.protocol) && !isConfigurableMqtt(formState.protocol)) {
+    // TC_MQTT 等：保留原 params，叠加 write
+    let root: Record<string, unknown> = {}
+    if (rawParams.value) {
+      try {
+        const parsed = JSON.parse(rawParams.value) as unknown
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          root = parsed as Record<string, unknown>
+        }
+      } catch {
+        root = {}
+      }
+    }
+    applyWriteParams(root)
+    return JSON.stringify(root)
+  }
   if (!isConfigurableMqtt(formState.protocol)) {
     return rawParams.value || undefined
   }
@@ -176,6 +282,7 @@ function buildParams(): string | undefined {
   } else {
     root.parse = parse
   }
+  applyWriteParams(root)
   // 始终写回字符串。更新策略会跳过 null，分组配置切回平铺时否则清不掉。
   return JSON.stringify(root)
 }
@@ -223,9 +330,12 @@ function closeModal() {
 
 watch(
   () => formState.protocol,
-  (protocol) => {
+  (protocol, prev) => {
     if (isDgwProtocol(protocol) && !formState.collectCron.trim()) {
       formState.collectCron = '0/5 * * * * ?'
+    }
+    if (isDgwMqttProtocol(protocol) && !isDgwMqttProtocol(prev)) {
+      formState.writeEnabled = true
     }
   },
 )
@@ -281,6 +391,21 @@ async function handleSubmit() {
   if (showDgwFields.value && !formState.collectCron?.trim()) {
     message.warning(t('gatewayPage.collectCronRequired'))
     return
+  }
+  if (showDgwMqttFields.value && !formState.httpUri.trim()) {
+    message.warning(t('gatewayPage.dgwHttpUriRequired'))
+    return
+  }
+  if (formState.writeEnabled) {
+    if (showDgwMqttFields.value) {
+      if (!formState.gatewayId.trim() && !formState.writeCommandTopic.trim()) {
+        message.warning(t('gatewayPage.dgwGatewayIdRequired'))
+        return
+      }
+    } else if (showMqttFields.value && !formState.writeCommandTopic.trim()) {
+      message.warning(t('gatewayPage.mqttWriteTopicRequired'))
+      return
+    }
   }
   if (
     showParseConfig.value
@@ -364,9 +489,6 @@ async function handleSubmit() {
               </template>
             </a-input>
           </a-form-item>
-          <div v-if="formState.protocol" class="protocol-badge">
-            {{ t('gatewayPage.currentProtocol', { name: protocolLabel }) }}
-          </div>
         </div>
 
         <div v-if="showAuthFields" class="form-section">
@@ -415,15 +537,46 @@ async function handleSubmit() {
         <div v-if="showMqttFields" class="form-section form-section--mqtt">
           <div class="section-title">
             <CloudOutlined />
-            {{ t('gatewayPage.formMqtt') }}
+            {{ showDgwMqttFields ? t('gatewayPage.formDgwMqtt') : t('gatewayPage.formMqtt') }}
           </div>
           <a-form-item :label="t('gatewayPage.topic')" :required="topicRequired">
             <a-input
               v-model:value="formState.topic"
               allow-clear
-              :placeholder="t('gatewayPage.topicPlaceholder')"
+              :placeholder="showDgwMqttFields ? t('gatewayPage.dgwTopicPlaceholder') : t('gatewayPage.topicPlaceholder')"
             />
           </a-form-item>
+          <a-form-item v-if="showDgwMqttFields" :label="t('gatewayPage.dgwHttpUri')" required>
+            <a-input
+              v-model:value="formState.httpUri"
+              allow-clear
+              :placeholder="t('gatewayPage.dgwUriPlaceholder')"
+            />
+          </a-form-item>
+          <a-form-item :label="t('gatewayPage.mqttWriteEnabled')">
+            <a-switch v-model:checked="formState.writeEnabled" />
+            <div class="form-hint">{{ t('gatewayPage.mqttWriteHint') }}</div>
+          </a-form-item>
+          <template v-if="formState.writeEnabled">
+            <a-form-item v-if="showDgwMqttFields" :label="t('gatewayPage.dgwGatewayId')" required>
+              <a-input
+                v-model:value="formState.gatewayId"
+                allow-clear
+                :placeholder="t('gatewayPage.dgwGatewayIdPlaceholder')"
+              />
+            </a-form-item>
+            <a-form-item
+              :label="t('gatewayPage.mqttWriteTopic')"
+              :required="!showDgwMqttFields"
+            >
+              <a-input
+                v-model:value="formState.writeCommandTopic"
+                allow-clear
+                :placeholder="showDgwMqttFields ? t('gatewayPage.dgwWriteCommandTopicPlaceholder') : t('gatewayPage.mqttWriteTopicPlaceholder')"
+              />
+            </a-form-item>
+          </template>
+          <div v-if="showDgwMqttFields" class="form-hint">{{ t('gatewayPage.dgwMqttHint') }}</div>
           <template v-if="showParseConfig">
             <a-form-item :label="t('gatewayPage.parseMode')">
               <a-select
@@ -593,15 +746,6 @@ async function handleSubmit() {
 
 .parse-group-row :deep(.ant-btn) {
   flex: 0 0 auto;
-}
-
-.protocol-badge {
-  margin-top: 4px;
-  padding: 8px 12px;
-  font-size: 12px;
-  color: var(--omes-color-primary);
-  background: var(--omes-color-primary-bg);
-  border-radius: var(--omes-radius-sm);
 }
 
 .form-hint-empty {

@@ -18,6 +18,7 @@ import com.ourexists.omes.portal.device.collect.DgwEquipDataParser;
 import com.ourexists.omes.portal.device.gateway.GatewayRuntimeService;
 import com.ourexists.omes.portal.device.protocol.dgw.DgwClient;
 import com.ourexists.omes.portal.device.protocol.dgw.DgwPointAddress;
+import com.ourexists.omes.portal.device.protocol.dgw.DgwRealtimePayloadParser;
 import com.ourexists.omes.portal.mq.EquipRealtimeStreamOutbound;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -29,7 +30,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -213,16 +213,18 @@ public class DgwPollingProtocolManager implements ProtocolManager {
             return;
         }
         for (JSONObject device : devices) {
-            String deviceId = device.getString("deviceId");
-            String deviceCode = device.getString("deviceCode");
-            rememberDevice(connect.getId(), deviceId, deviceCode);
-            EquipRealtime equip = match(equips, deviceCode);
+            var parsed = DgwRealtimePayloadParser.parse(device);
+            if (parsed == null || !StringUtils.hasText(parsed.deviceCode())) {
+                continue;
+            }
+            rememberDevice(connect.getId(), parsed.deviceId(), parsed.deviceCode());
+            EquipRealtime equip = match(equips, parsed.deviceCode());
             if (equip == null) {
                 continue;
             }
-            EquipRealtime parsed = equipDataParser.parse(equip, device.getBooleanValue("online"), pointValues(device));
-            if (parsed != null) {
-                equipRealtimeStreamOutbound.send(parsed);
+            EquipRealtime result = equipDataParser.parse(equip, parsed.online(), parsed.values());
+            if (result != null) {
+                equipRealtimeStreamOutbound.send(result);
             }
         }
     }
@@ -237,25 +239,6 @@ public class DgwPollingProtocolManager implements ProtocolManager {
             }
         }
         return null;
-    }
-
-    private static Map<String, Object> pointValues(JSONObject device) {
-        Map<String, Object> values = new HashMap<>();
-        JSONObject points = device.getJSONObject("points");
-        if (points == null) {
-            return values;
-        }
-        for (String code : points.keySet()) {
-            JSONObject point = points.getJSONObject(code);
-            if (point == null || StringUtils.hasText(point.getString("error"))) {
-                continue;
-            }
-            Object value = point.get("value");
-            if (value != null) {
-                values.put(code, value);
-            }
-        }
-        return values;
     }
 
     private void rememberDevice(String connectId, String deviceId, String deviceCode) {

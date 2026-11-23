@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { AppstoreOutlined } from '@ant-design/icons-vue'
 import type { EquipRecord } from '@/api/device'
 import { fetchEquipConfig, saveEquipConfig } from '@/api/device'
-import { fetchGatewayById, isDgwProtocol, type GatewayRecord } from '@/api/gateway'
+import { fetchGatewayById, isDgwFamilyProtocol, type GatewayRecord } from '@/api/gateway'
 import { fetchProductByCode } from '@/api/product'
 import { fetchProductModelById, saveProductModel, type ProductModelRecord } from '@/api/product-model'
 import GatewayPickerCard from '@/components/device/GatewayPickerCard.vue'
@@ -35,7 +35,7 @@ const controls = ref<EquipControlRow[]>([])
 
 const hasProduct = computed(() => Boolean(String(props.equip?.type || '').trim()))
 const hasModel = computed(() => Boolean(String(props.equip?.modelId || '').trim()))
-const isDgw = computed(() => isDgwProtocol(selectedGateway.value?.protocol))
+const isDgw = computed(() => isDgwFamilyProtocol(selectedGateway.value?.protocol))
 
 const productHint = computed(() => {
   if (!hasProduct.value) {

@@ -25,6 +25,7 @@ import com.ourexists.omes.device.feign.WorkshopFeign;
 import com.ourexists.omes.device.model.*;
 import com.ourexists.omes.portal.device.model.EquipCountDto;
 import com.ourexists.omes.portal.device.protocol.ProtocolManagerRunner;
+import com.ourexists.omes.portal.device.protocol.dgw.DgwHttpConnectSupport;
 import com.ourexists.omes.portal.device.protocol.dgw.DgwPointAddress;
 import com.ourexists.omes.ucenter.feign.RoleFeign;
 import com.ourexists.omes.ucenter.role.RoleDto;
@@ -261,7 +262,7 @@ public class EquipController {
             throw new BusinessException("不支持的协议: " + gw.getProtocol());
         }
         String writeAddress = dto.getAddress();
-        if (gw.getProtocol() != null && "DGW".equalsIgnoreCase(gw.getProtocol())) {
+        if (DgwHttpConnectSupport.isDgwFamily(gw.getProtocol())) {
             if (!StringUtils.hasText(equipRealtime.getSelfCode())) {
                 throw new BusinessException("设备编号为空，无法对应 DGW 设备");
             }
