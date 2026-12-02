@@ -1,6 +1,5 @@
 import io
 import json
-import math
 import re
 import threading
 import time
@@ -9,10 +8,11 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from xml.sax.saxutils import unescape
 
-import httpx
+from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage
+from langchain_core.vectorstores import InMemoryVectorStore
 
-from app.config import Settings
+from app.config import Settings, ollama_host
 from app.errors import BusinessError
 
 MAX_BYTES = 8 * 1024 * 1024
@@ -62,7 +62,8 @@ class KnowledgeBase:
         self.chat_model = chat_model
         self._lock = threading.Lock()
         self._docs: dict[str, dict] = {}
-        self._chunks: dict[str, dict] = {}
+        self._plain: dict[str, Document] = {}
+        self._store = None
 
     def provider_summary(self) -> str:
         if self.settings.vector_provider == "qdrant":
@@ -83,8 +84,9 @@ class KnowledgeBase:
             if doc is None:
                 return False
             for chunk_id in doc["chunkIds"]:
-                self._chunks.pop(chunk_id, None)
-        self._delete_qdrant({"must": [_match("docId", doc_id)]})
+                self._plain.pop(chunk_id, None)
+            ids = list(doc["chunkIds"])
+        self._drop(ids)
         return True
 
     def add_document(self, title: str, category: str, source: str, chunks: list[str]) -> dict | None:
@@ -100,60 +102,49 @@ class KnowledgeBase:
             "preview": "",
             "chunkIds": [],
         }
-        points = []
+        documents = []
+        for text in texts:
+            chunk_id = str(uuid.uuid4())
+            doc["chunkIds"].append(chunk_id)
+            if not doc["preview"]:
+                doc["preview"] = text[:80]
+            documents.append(Document(
+                id=chunk_id,
+                page_content=text,
+                metadata={"docId": doc["id"], "title": doc["title"], "source": doc["source"]},
+            ))
         with self._lock:
-            for text in texts:
-                chunk_id = str(uuid.uuid4())
-                vector = self._embed_or_none(text)
-                self._chunks[chunk_id] = {"text": text, "vector": vector, "docId": doc["id"], "title": doc["title"]}
-                doc["chunkIds"].append(chunk_id)
-                if not doc["preview"]:
-                    doc["preview"] = text[:80]
-                if vector:
-                    points.append({
-                        "id": chunk_id,
-                        "vector": vector,
-                        "payload": {"text": text, "docId": doc["id"], "title": doc["title"], "source": doc["source"]},
-                    })
             self._docs[doc["id"]] = doc
             view = self._view(doc)
-        if points:
-            self._upsert_qdrant(points)
+        if not self._index(documents):
+            with self._lock:
+                for item in documents:
+                    self._plain[item.id] = item
         return view
 
     def clear_inspection(self) -> None:
         with self._lock:
             ids = [doc["id"] for doc in self._docs.values() if doc["source"] == "inspection"]
+            chunk_ids = []
             for doc_id in ids:
                 doc = self._docs.pop(doc_id)
+                chunk_ids.extend(doc["chunkIds"])
                 for chunk_id in doc["chunkIds"]:
-                    self._chunks.pop(chunk_id, None)
-        self._delete_qdrant({"must": [_match("source", "inspection")]})
+                    self._plain.pop(chunk_id, None)
+        self._drop(chunk_ids)
+        if self.settings.vector_provider == "qdrant":
+            self._drop_qdrant_source("inspection")
 
     def search_hits(self, question: str, top_k: int) -> list[dict]:
         if question is None or not str(question).strip():
             return []
         limit = max(1, top_k)
-        vector = self._embed_or_none(question)
-        if self.settings.vector_provider == "qdrant" and vector:
-            found = self._search_qdrant(vector, limit)
-            if found:
-                return found
+        found = self._search_store(question, limit)
+        if found:
+            return found
         with self._lock:
-            chunks = list(self._chunks.items())
-        if not chunks:
-            return []
-        if vector is None:
-            return [_hit(chunk_id, chunk, 0) for chunk_id, chunk in chunks[:limit]]
-        scored = []
-        for chunk_id, chunk in chunks:
-            if chunk.get("vector"):
-                scored.append(( _cosine(vector, chunk["vector"]), chunk_id, chunk))
-        scored.sort(key=lambda item: item[0], reverse=True)
-        hits = [_hit(chunk_id, chunk, score) for score, chunk_id, chunk in scored[:limit]]
-        if hits:
-            return hits
-        return [_hit(chunk_id, chunk, 0) for chunk_id, chunk in chunks[:limit]]
+            plain = list(self._plain.values())
+        return [_hit(item, 0) for item in plain[:limit]]
 
     def search_texts(self, question: str, top_k: int) -> list[str]:
         return [hit["text"] for hit in self.search_hits(question, top_k) if hit.get("text")]
@@ -223,115 +214,118 @@ class KnowledgeBase:
             "preview": doc["preview"],
         }
 
+    def _embeddings(self):
+        embedder = getattr(self, "_embedder", None)
+        if embedder is not None:
+            return embedder
+        host = ollama_host(self.settings.base_url)
+        if host:
+            from langchain_ollama import OllamaEmbeddings
+
+            embedder = OllamaEmbeddings(
+                model=self.settings.embed_model,
+                base_url=host,
+                client_kwargs={"timeout": 30},
+            )
+        else:
+            from langchain_openai import OpenAIEmbeddings
+
+            embedder = OpenAIEmbeddings(
+                model=self.settings.embed_model,
+                api_key=self.settings.api_key or "docker",
+                base_url=self.settings.base_url,
+                timeout=30,
+                check_embedding_ctx_length=False,
+            )
+        self._embedder = embedder
+        return embedder
+
     def _embed_or_none(self, text: str):
         if not text or not text.strip():
             return None
-        url = self.settings.base_url.rstrip("/") + "/embeddings"
-        headers = {"Authorization": f"Bearer {self.settings.api_key}", "Content-Type": "application/json"}
         try:
-            response = httpx.post(
-                url,
-                headers=headers,
-                json={"model": self.settings.embed_model, "input": text},
-                timeout=30,
-            )
-            response.raise_for_status()
-            vector = response.json()["data"][0]["embedding"]
-            return [float(item) for item in vector]
+            return [float(item) for item in self._embeddings().embed_query(text)]
         except Exception:
             return None
 
-    def _upsert_qdrant(self, points: list[dict]) -> None:
-        if self.settings.vector_provider != "qdrant" or not points:
-            return
-        dim = len(points[0]["vector"])
-        base = self.settings.qdrant_url.rstrip("/")
-        name = self.settings.qdrant_collection
-        headers = {"Content-Type": "application/json"}
-        if self.settings.qdrant_api_key:
-            headers["api-key"] = self.settings.qdrant_api_key
-        try:
-            httpx.put(
-                f"{base}/collections/{name}",
-                headers=headers,
-                json={"vectors": {"size": dim, "distance": "Cosine"}},
-                timeout=5,
-            )
-            httpx.put(
-                f"{base}/collections/{name}/points",
-                headers=headers,
-                json={"points": points},
-                timeout=10,
-            )
-        except Exception:
-            return
+    def _vector_store(self):
+        if self._store is not None:
+            return self._store
+        embeddings = self._embeddings()
+        if self.settings.vector_provider == "qdrant":
+            store = _qdrant_store(self.settings, embeddings)
+        else:
+            store = InMemoryVectorStore(embeddings)
+        self._store = store
+        return store
 
-    def _search_qdrant(self, vector: list[float], limit: int) -> list[dict]:
-        base = self.settings.qdrant_url.rstrip("/")
-        name = self.settings.qdrant_collection
-        headers = {"Content-Type": "application/json"}
-        if self.settings.qdrant_api_key:
-            headers["api-key"] = self.settings.qdrant_api_key
+    def _index(self, documents: list[Document]) -> bool:
         try:
-            response = httpx.post(
-                f"{base}/collections/{name}/points/search",
-                headers=headers,
-                json={"vector": vector, "limit": limit, "with_payload": True},
-                timeout=5,
-            )
-            response.raise_for_status()
-            hits = []
-            for point in response.json().get("result") or []:
-                payload = point.get("payload") or {}
-                text = payload.get("text") or ""
-                if not text:
-                    continue
-                hits.append({
-                    "docId": payload.get("docId"),
-                    "title": payload.get("title"),
-                    "text": text,
-                    "score": point.get("score") or 0,
-                })
-            return hits
+            self._vector_store().add_documents(documents)
+            return True
+        except Exception:
+            return False
+
+    def _search_store(self, question: str, limit: int) -> list[dict]:
+        try:
+            pairs = self._vector_store().similarity_search_with_score(question, k=limit)
         except Exception:
             return []
+        hits = []
+        for doc, score in pairs:
+            if not doc.page_content:
+                continue
+            hits.append(_hit(doc, float(score or 0)))
+        return hits
 
-    def _delete_qdrant(self, filt: dict) -> None:
-        if self.settings.vector_provider != "qdrant":
+    def _drop(self, ids: list[str]) -> None:
+        if not ids or self._store is None:
             return
-        base = self.settings.qdrant_url.rstrip("/")
-        name = self.settings.qdrant_collection
-        headers = {"Content-Type": "application/json"}
-        if self.settings.qdrant_api_key:
-            headers["api-key"] = self.settings.qdrant_api_key
         try:
-            httpx.post(
-                f"{base}/collections/{name}/points/delete",
-                headers=headers,
-                json={"filter": filt},
-                timeout=5,
+            self._store.delete(ids)
+        except Exception:
+            return
+
+    def _drop_qdrant_source(self, source: str) -> None:
+        # shortcut: points written before the LangChain store kept source at the top level, re-ingest to read them
+        try:
+            store = self._vector_store()
+            from qdrant_client import models
+
+            store.client.delete(
+                collection_name=store.collection_name,
+                points_selector=models.Filter(should=[
+                    models.FieldCondition(key="metadata.source", match=models.MatchValue(value=source)),
+                    models.FieldCondition(key="source", match=models.MatchValue(value=source)),
+                ]),
             )
         except Exception:
             return
 
 
-def _hit(chunk_id: str, chunk: dict, score: float) -> dict:
-    return {"docId": chunk.get("docId"), "title": chunk.get("title"), "text": chunk.get("text") or "", "score": score}
+def _qdrant_store(settings: Settings, embeddings):
+    from langchain_qdrant import QdrantVectorStore
+
+    return QdrantVectorStore.construct_instance(
+        embedding=embeddings,
+        client_options={
+            "url": settings.qdrant_url,
+            "api_key": settings.qdrant_api_key or None,
+            "timeout": 5,
+            "check_compatibility": False,
+        },
+        collection_name=settings.qdrant_collection,
+    )
 
 
-def _cosine(left: list[float], right: list[float]) -> float:
-    if not left or not right or len(left) != len(right):
-        return 0.0
-    dot = sum(a * b for a, b in zip(left, right))
-    left_norm = math.sqrt(sum(a * a for a in left))
-    right_norm = math.sqrt(sum(b * b for b in right))
-    if left_norm == 0 or right_norm == 0:
-        return 0.0
-    return dot / (left_norm * right_norm)
-
-
-def _match(key: str, value: str) -> dict:
-    return {"key": key, "match": {"value": value}}
+def _hit(doc: Document, score: float) -> dict:
+    metadata = doc.metadata or {}
+    return {
+        "docId": metadata.get("docId"),
+        "title": metadata.get("title"),
+        "text": doc.page_content or "",
+        "score": score,
+    }
 
 
 def _millis() -> int:

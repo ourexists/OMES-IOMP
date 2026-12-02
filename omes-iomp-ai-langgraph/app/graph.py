@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -127,9 +128,14 @@ def choose_agent(model, messages, specs=SPECS) -> str:
         raise BusinessError("执行失败: " + hide_thinker_names(str(ex))) from ex
 
 
+def _tool_failure(exc, _request) -> str:
+    message = str(exc).strip() or exc.__class__.__name__
+    return "调用失败: " + message
+
+
 def make_react(model, tools, prompt: str):
     from langchain.agents import create_agent
-    from langchain.agents.middleware import SummarizationMiddleware
+    from langchain.agents.middleware import SummarizationMiddleware, ToolErrorMiddleware
 
     from app.compress import ReasoningMiddleware
 
@@ -141,6 +147,7 @@ def make_react(model, tools, prompt: str):
         middleware=[
             SummarizationMiddleware(model, trigger=("tokens", 4000), keep=("messages", 4)),
             ReasoningMiddleware(),
+            ToolErrorMiddleware(_tool_failure),
         ],
     )
 
@@ -173,8 +180,11 @@ class Orchestrator:
             raise BusinessError("执行失败: " + hide_thinker_names(str(ex))) from ex
         return Outcome(state.get("selected") or "", state.get("thought") or "", state.get("answer") or "")
 
-    def events(self, messages):
-        selected = choose_agent(self.model, messages)
+    def events(self, messages, selected: str | None = None):
+        if not selected:
+            selected = choose_agent(self.model, messages)
+        elif selected not in self.agents:
+            raise BusinessError("没有返回结果")
         agent = self.agents[selected]
         speech = LiveSpeech()
         shown = ["", ""]
@@ -267,36 +277,28 @@ def _tool_only(message) -> bool:
 
 def _knowledge_tools(knowledge: KnowledgeBase) -> list:
     def search(question: str | None = None, topK: int | None = None) -> str:
-        try:
-            matches = knowledge.search_texts(question or "", 5 if topK is None or topK <= 0 else topK)
-            import json
-            return json.dumps({
-                "toolName": "knowledge.search",
-                "success": True,
-                "message": "知识库检索完成",
-                "data": {"question": question, "topK": topK, "matches": matches, "source": "local"},
-            }, ensure_ascii=False)
-        except Exception as ex:
-            return "调用失败: " + (str(ex).strip() or ex.__class__.__name__)
+        matches = knowledge.search_texts(question or "", 5 if topK is None or topK <= 0 else topK)
+        return json.dumps({
+            "toolName": "knowledge.search",
+            "success": True,
+            "message": "知识库检索完成",
+            "data": {"question": question, "topK": topK, "matches": matches, "source": "local"},
+        }, ensure_ascii=False)
 
     def ingest(knowledgeType: str | None = None, sourceName: str | None = None,
                textContent: str | None = None, structuredContent: str | None = None) -> str:
-        try:
-            count = knowledge.ingest({
-                "knowledgeType": knowledgeType,
-                "sourceName": sourceName,
-                "textContent": textContent,
-                "structuredContent": structuredContent,
-            })
-            import json
-            return json.dumps({
-                "toolName": "knowledge.ingest",
-                "success": True,
-                "message": "知识入库完成",
-                "data": {"ingested": count, "provider": knowledge.provider_summary(), "source": "local"},
-            }, ensure_ascii=False)
-        except Exception as ex:
-            return "调用失败: " + (str(ex).strip() or ex.__class__.__name__)
+        count = knowledge.ingest({
+            "knowledgeType": knowledgeType,
+            "sourceName": sourceName,
+            "textContent": textContent,
+            "structuredContent": structuredContent,
+        })
+        return json.dumps({
+            "toolName": "knowledge.ingest",
+            "success": True,
+            "message": "知识入库完成",
+            "data": {"ingested": count, "provider": knowledge.provider_summary(), "source": "local"},
+        }, ensure_ascii=False)
 
     return [
         StructuredTool.from_function(search, name="knowledge_search", description="检索知识库并返回最相关内容", args_schema=_SearchArgs),

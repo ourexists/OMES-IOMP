@@ -153,17 +153,13 @@ class PortalClient:
 
 
 def call_endpoint(client: PortalClient, endpoint: Endpoint, path=None, query=None, body=None) -> str:
-    try:
-        route = fill(endpoint.path, _as_dict(path))
-        actual_query = _as_dict(query)
-        if endpoint.method == "GET":
-            payload = client.get(route, actual_query)
-        else:
-            payload = client.post(route, _body(body), actual_query)
-        return _render(payload)
-    except Exception as ex:
-        message = str(ex).strip() or ex.__class__.__name__
-        return "调用失败: " + message
+    route = fill(endpoint.path, _as_dict(path))
+    actual_query = _as_dict(query)
+    if endpoint.method == "GET":
+        payload = client.get(route, actual_query)
+    else:
+        payload = client.post(route, _body(body), actual_query)
+    return _render(payload)
 
 
 class PortalArgs(BaseModel):
@@ -287,74 +283,63 @@ def looks_like_equip_code(keyword: str | None) -> bool:
     return True
 
 
-def guarded(fn):
-    def wrapped(*args, **kwargs):
-        try:
-            return fn(*args, **kwargs)
-        except Exception as ex:
-            message = str(ex).strip() or ex.__class__.__name__
-            return "调用失败: " + message
-
-    return wrapped
-
-
 def summary_tools(client: PortalClient) -> dict[str, list]:
     return {
         "device-agent": [_fn(
             "device_data_summary",
             "查询设备台账和实时统计，返回总数、在线、离线、运行、停止、告警，以及当前页设备和附带的点检记录",
             _DeviceArgs,
-            guarded(lambda **kwargs: _device_summary(client, **kwargs)),
+            lambda **kwargs: _device_summary(client, **kwargs),
         )],
         "alarm-agent": [_fn(
             "alarm_summary",
             "查询设备告警记录汇总，按时间范围返回告警条数",
             _AlarmArgs,
-            guarded(lambda **kwargs: _alarm_summary(client, **kwargs)),
+            lambda **kwargs: _alarm_summary(client, **kwargs),
         )],
         "inspection-agent": [
             _fn(
                 "inspection_work",
                 "查询巡检任务和巡检计划，返回状态、场景、周期和执行人",
                 _WorkArgs,
-                guarded(lambda **kwargs: _inspection_work(client, **kwargs)),
+                lambda **kwargs: _inspection_work(client, **kwargs),
             ),
             _fn(
                 "inspection_query",
                 "查询巡检记录并统计异常数量",
                 _InspectArgs,
-                guarded(lambda **kwargs: _inspection_query(client, **kwargs)),
+                lambda **kwargs: _inspection_query(client, **kwargs),
             ),
         ],
         "scene-agent": [_fn(
             "scene_summary",
             "查询场景树和网关连接，返回场景名称、编号以及网关协议和连通状态",
             _SceneArgs,
-            guarded(lambda **kwargs: _scene_summary(client, **kwargs)),
+            lambda **kwargs: _scene_summary(client, **kwargs),
         )],
         "health-agent": [_fn(
             "health_summary",
             "按设备编号查询最新健康得分和等级；没有编号时只返回评分模板名称",
             _HealthArgs,
-            guarded(lambda **kwargs: _health_summary(client, **kwargs)),
+            lambda **kwargs: _health_summary(client, **kwargs),
         )],
         "dispatch-agent": [_fn(
             "dispatch_summary",
             "查询主生产计划和生产订单的当前记录，不修改排程",
             _DispatchArgs,
-            guarded(lambda **kwargs: _dispatch_summary(client, **kwargs)),
+            lambda **kwargs: _dispatch_summary(client, **kwargs),
         )],
         "production-agent": [_fn(
             "production_summary",
             "查询产线、原料和BOM档案",
             _ProductionArgs,
-            guarded(lambda **kwargs: _production_summary(client, **kwargs)),
+            lambda **kwargs: _production_summary(client, **kwargs),
         )],
         "ops-agent": [_fn(
             "ops_summary",
             "查询当前用户的站内消息、外部同步事务和定时任务",
             _OpsArgs,
-            guarded(lambda **kwargs: _ops_summary(client, **kwargs)),
+            lambda **kwargs: _ops_summary(client, **kwargs),
         )],
     }
 

@@ -37,6 +37,33 @@ class ReplyModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
 
 
+def test_tool_errors_stay_in_the_tool_message():
+    def boom() -> str:
+        """Raise on purpose."""
+        raise RuntimeError("portal down")
+
+    class ToolModel(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "tool"
+
+        def bind_tools(self, tools, *, tool_choice=None, **kwargs):
+            return self
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            if any(getattr(message, "type", "") == "tool" for message in messages):
+                return ChatResult(generations=[ChatGeneration(message=AIMessage(content="查失败了"))])
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(
+                content="",
+                tool_calls=[{"name": "boom", "args": {}, "id": "1"}],
+            ))])
+
+    agent = make_react(ToolModel(), [boom], "用业务语言回答")
+    result = agent.invoke({"messages": [HumanMessage(content="查一下")]})
+    tools = [message for message in result["messages"] if getattr(message, "type", "") == "tool"]
+    assert tools[0].content == "调用失败: portal down"
+
+
 def test_react_agent_returns_the_model_text():
     agent = make_react(ReplyModel(replies=["在线 3 台"]), [], "用业务语言回答")
     result = agent.invoke({"messages": [HumanMessage(content="几台在线")]})

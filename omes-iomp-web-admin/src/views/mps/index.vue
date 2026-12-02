@@ -342,7 +342,7 @@ watch(
                             {{ t('moPage.adjust') }}
                           </a-button>
                           <template #overlay>
-                            <a-menu @click="(info) => onQueueAdjustMenu(record, info.key)">
+                            <a-menu @click="(info: { key: string | number }) => onQueueAdjustMenu(record, info.key)">
                               <a-menu-item key="RESCHEDULE">{{ t('mpsPage.reschedule') }}</a-menu-item>
                               <a-menu-item key="CHANGE_DEV">{{ t('mpsPage.changeDev') }}</a-menu-item>
                               <a-menu-divider />
@@ -436,7 +436,7 @@ watch(
                                 {{ t('moPage.adjust') }}
                               </a-button>
                               <template #overlay>
-                                <a-menu @click="(info) => onQueueAdjustMenu(record, info.key)">
+                                <a-menu @click="(info: { key: string | number }) => onQueueAdjustMenu(record, info.key)">
                                   <a-menu-item key="RESCHEDULE">{{ t('mpsPage.reschedule') }}</a-menu-item>
                                   <a-menu-item key="CHANGE_DEV">{{ t('mpsPage.changeDev') }}</a-menu-item>
                                   <a-menu-divider />

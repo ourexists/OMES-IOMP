@@ -238,7 +238,7 @@ function onAdjustMenu(record: MoRecord, { key }: { key: string | number }) {
               {{ t('moPage.adjust') }}
             </a-button>
             <template #overlay>
-              <a-menu @click="(info) => onAdjustMenu(record, info)">
+              <a-menu @click="(info: { key: string | number }) => onAdjustMenu(record, info)">
                 <a-menu-item key="RESCHEDULE">{{ t('moPage.reschedule') }}</a-menu-item>
                 <a-menu-item key="CHANGE_LINE">{{ t('moPage.changeLine') }}</a-menu-item>
                 <a-menu-item key="QTY_UP">{{ t('moPage.qtyUp') }}</a-menu-item>

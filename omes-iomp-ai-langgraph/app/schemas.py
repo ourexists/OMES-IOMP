@@ -17,8 +17,6 @@ class ApiResponse(BaseModel, Generic[T]):
 class ChatRequest(BaseModel):
     message: str | None = Field(None, description="用户问题")
     sessionId: str | None = Field(None, description="已有会话。空则新建")
-    history: list[str] | None = Field(None, description="前端历史。服务按会话记录组装上下文")
-    selectedAgents: list[str] | None = Field(None, description="前端指定的执行器。路由仍由服务选择")
 
 
 class NodeReply(BaseModel):
@@ -37,7 +35,6 @@ class ChatResult(BaseModel):
 class ChatConfig(BaseModel):
     maxHistory: int
     memoryWindowMessages: int
-    shortTermTtlMinutes: int
     maxMessageLength: int
     enabledAgents: list[str]
 

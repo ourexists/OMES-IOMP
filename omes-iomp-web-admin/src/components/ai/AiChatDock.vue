@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { CloseOutlined, CommentOutlined } from '@ant-design/icons-vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { CloseOutlined, CommentOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
-import AiChat from '@/views/ai/chat/index.vue'
+import { CopilotChat, CopilotKitProvider, type CopilotChatLabels } from '@copilotkit/vue/v2'
+import '@copilotkit/vue/styles.css'
+import { aiRequestHeaders, copilotRuntimeUrl, fetchAiSessions, type AiSession } from '@/api/ai'
 import { usePermissionStore } from '@/stores/permission'
 import { useAiChatDock } from '@/composables/useAiChatDock'
 
@@ -16,11 +18,21 @@ const EDGES = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as const
 type Edge = (typeof EDGES)[number]
 
 const allowed = computed(() => permissionStore.canAccessPath('/view/ai_chat'))
+const runtimeUrl = copilotRuntimeUrl()
+const labels = computed<Partial<CopilotChatLabels>>(() => ({
+  chatInputPlaceholder: t('aiPage.placeholder'),
+  welcomeMessageText: t('aiPage.hello'),
+  chatDisclaimerText: t('aiPage.empty'),
+  modalHeaderTitle: t('menu.aiChat'),
+}) as Partial<CopilotChatLabels>)
 const panelRef = ref<HTMLElement | null>(null)
 const pos = ref<{ x: number; y: number } | null>(null)
 const size = ref<{ w: number; h: number } | null>(null)
 const dragging = ref(false)
 const resizing = ref(false)
+const sessions = ref<AiSession[]>([])
+const threadId = ref<string>()
+const chatKey = ref(0)
 
 const panelStyle = computed(() => {
   const style: Record<string, string> = {}
@@ -39,6 +51,41 @@ const panelStyle = computed(() => {
 
 let drag: { dx: number; dy: number } | null = null
 let grip: { edge: Edge; x: number; y: number; w: number; h: number; left: number; top: number } | null = null
+
+function headers() {
+  return aiRequestHeaders()
+}
+
+function latestUserMessage<T extends { role?: string }>(messages: T[]): T[] {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message?.role === 'user') {
+      return [message]
+    }
+  }
+  return messages.slice(-1)
+}
+
+async function loadSessions() {
+  try {
+    sessions.value = (await fetchAiSessions()) ?? []
+  } catch {
+    sessions.value = []
+  }
+}
+
+function newChat() {
+  threadId.value = undefined
+  chatKey.value += 1
+}
+
+function pickSession(sessionId: string) {
+  threadId.value = sessionId
+}
+
+watch(open, (value) => {
+  if (value) void loadSessions()
+}, { immediate: true })
 
 function clampPos(x: number, y: number, width: number, height: number) {
   const maxX = Math.max(0, window.innerWidth - width)
@@ -230,7 +277,43 @@ onUnmounted(() => {
           <CloseOutlined />
         </button>
       </header>
-      <AiChat />
+      <div class="ai-dock__body">
+        <aside class="ai-dock__side">
+          <button type="button" class="ai-dock__tool" @click="newChat">
+            <PlusOutlined />
+            {{ t('aiPage.newChat') }}
+          </button>
+          <ul class="ai-dock__sessions">
+            <li v-if="!sessions.length" class="ai-dock__empty">{{ t('aiPage.noSession') }}</li>
+            <li v-for="item in sessions" :key="item.sessionId">
+              <button
+                type="button"
+                class="ai-dock__session"
+                :class="{ 'is-active': item.sessionId === threadId }"
+                @click="pickSession(item.sessionId)"
+              >
+                {{ item.title || t('aiPage.newChat') }}
+              </button>
+            </li>
+          </ul>
+        </aside>
+        <div class="ai-dock__chat">
+          <CopilotKitProvider
+            :runtime-url="runtimeUrl"
+            :headers="headers"
+            :message-filter="latestUserMessage"
+            :enable-inspector="false"
+          >
+            <CopilotChat
+              :key="chatKey"
+              agent-id="default"
+              :thread-id="threadId"
+              :labels="labels"
+              @submit-message="loadSessions"
+            />
+          </CopilotKitProvider>
+        </div>
+      </div>
     </section>
     <button v-show="!open" type="button" class="ai-dock__launcher" @click="toggleAiChat">
       <CommentOutlined />
@@ -358,10 +441,104 @@ onUnmounted(() => {
   color: var(--omes-color-text);
 }
 
-.ai-dock__panel :deep(.ai-chat) {
+.ai-dock__body {
   flex: 1;
   min-height: 0;
-  height: auto;
+  display: flex;
+  flex-direction: row;
+}
+
+.ai-dock__side {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 220px;
+  min-height: 0;
+  padding: 10px 8px;
+  border-right: 1px solid var(--omes-color-border-secondary);
+  background: var(--omes-color-bg-layout);
+}
+
+.ai-dock__tool,
+.ai-dock__session {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+
+.ai-dock__tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  margin-bottom: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--omes-color-border-secondary);
+  border-radius: 8px;
+  background: var(--omes-color-bg-container);
+  color: var(--omes-color-text);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.ai-dock__tool:hover {
+  border-color: var(--omes-color-primary);
+  color: var(--omes-color-primary);
+}
+
+.ai-dock__sessions {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.ai-dock__chat {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ai-dock__empty {
+  padding: 8px;
+  color: var(--omes-color-text-quaternary);
+  font-size: 13px;
+}
+
+.ai-dock__session {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  border-radius: 6px;
+  color: var(--omes-color-text);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-dock__session:hover,
+.ai-dock__session.is-active {
+  background: var(--omes-color-primary-bg);
+  color: var(--omes-color-primary);
+}
+
+.ai-dock__chat :deep(.copilotKitChat) {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.ai-dock__chat :deep([data-testid='copilot-chat-input-add']),
+.ai-dock__chat :deep([data-testid='copilot-chat-input-start-transcribe']) {
+  display: none !important;
 }
 
 .ai-dock__launcher {

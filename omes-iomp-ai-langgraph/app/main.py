@@ -7,7 +7,8 @@ from fastapi import Body, FastAPI, File, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.chat import ChatService
-from app.config import Settings
+from app.copilot import register_copilot
+from app.config import Settings, ollama_host
 from app.context import operator_from_header, pop, push
 from app.errors import BusinessError
 from app.knowledge import KnowledgeBase, read_file, title_of
@@ -38,6 +39,18 @@ from app.sessions import SessionStore
 
 
 def build_chat_model(settings: Settings):
+    host = ollama_host(settings.base_url)
+    if host:
+        from langchain_ollama import ChatOllama
+
+        # Ollama 0.40 的 /v1/chat/completions 会丢掉 num_ctx，模型按 4096 加载，工具列表塞不进去
+        return ChatOllama(
+            model=settings.chat_model,
+            base_url=host,
+            temperature=0,
+            num_ctx=16384,
+            client_kwargs={"timeout": 115},
+        )
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
@@ -46,7 +59,6 @@ def build_chat_model(settings: Settings):
         base_url=settings.base_url,
         temperature=0,
         timeout=115,
-        # Ollama 默认上下文往往只有 4096，装不下按接口展开的工具
         extra_body={"options": {"num_ctx": 16384}},
     )
 
@@ -284,6 +296,7 @@ def create_app(
             indexed = knowledge.reindex(PortalClient(settings.portal_base_url), limit)
             return ok({"indexed": indexed, "provider": knowledge.provider_summary()})
 
+    register_copilot(app, chat, lambda request, producer: _stream(request, settings, producer), bound)
     return app
 
 

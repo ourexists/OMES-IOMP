@@ -2,7 +2,7 @@ import json
 
 import uuid
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, trim_messages
 
 from app.context import current_operator
 from app.errors import BusinessError
@@ -26,45 +26,49 @@ class ChatService:
 
     def stream(self, body: dict | None):
         try:
-            turn = self.prepare(body)
-        except BusinessError as ex:
-            yield _sse("error", {"message": str(ex)})
-            return
-        yield _sse("session", {"sessionId": turn["sessionId"]})
-        yield _sse("status", {"phase": "thinking"})
-        history = self._history(turn["sessionId"])
-        history.append(HumanMessage(content=turn["message"]))
-        try:
-            outcome = None
-            for kind, payload in self.orchestrator.events(history):
-                if kind == "status":
+            for kind, payload in self.iterate(body):
+                if kind == "session":
+                    yield _sse("session", {"sessionId": payload})
+                elif kind == "status":
                     yield _sse("status", {"phase": payload})
                 elif kind == "thought":
                     yield _sse("thought", {"text": payload})
                 elif kind == "answer":
                     yield _sse("answer", {"text": payload})
-                elif kind == "outcome":
-                    outcome = payload
-            if outcome is None:
-                raise BusinessError("没有返回结果")
-            response = self.finish(turn, outcome)
-            thought = ""
-            replies = response.get("nodeReplies") or []
-            if replies and replies[0].get("content"):
-                thought = replies[0]["content"]
-            yield _sse("final", {"finalAnswer": response.get("finalAnswer") or "", "thought": thought})
-            yield _sse("done", {"ok": True})
+                elif kind == "final":
+                    thought = ""
+                    replies = payload.get("nodeReplies") or []
+                    if replies and replies[0].get("content"):
+                        thought = replies[0]["content"]
+                    yield _sse("final", {"finalAnswer": payload.get("finalAnswer") or "", "thought": thought})
+                    yield _sse("done", {"ok": True})
         except BusinessError as ex:
             yield _sse("error", {"message": str(ex)})
         except Exception as ex:
             message = str(ex).strip() or "执行失败"
             yield _sse("error", {"message": message})
 
+    def iterate(self, body: dict | None, selected: str | None = None):
+        turn = self.prepare(body)
+        yield ("session", turn["sessionId"])
+        yield ("status", "thinking")
+        history = self._history(turn["sessionId"])
+        history.append(HumanMessage(content=turn["message"]))
+        outcome = None
+        source = self.orchestrator.events(history, selected) if selected else self.orchestrator.events(history)
+        for kind, payload in source:
+            if kind == "outcome":
+                outcome = payload
+            else:
+                yield (kind, payload)
+        if outcome is None:
+            raise BusinessError("没有返回结果")
+        yield ("final", self.finish(turn, outcome))
+
     def config(self) -> dict:
         return {
             "maxHistory": max(1, self.settings.max_history),
             "memoryWindowMessages": self.settings.memory_window_messages,
-            "shortTermTtlMinutes": max(1, self.settings.short_term_ttl_minutes),
             "maxMessageLength": max(100, self.settings.max_message_length),
             "enabledAgents": self.orchestrator.agent_ids(),
         }
@@ -72,9 +76,7 @@ class ChatService:
     def create_session(self, title: str | None) -> str:
         actual = title.strip() if title and title.strip() else "新对话"
         operator = current_operator()
-        session_id = self.sessions.create_session(actual, operator)
-        self.sessions.save_audit(session_id, operator, "create-session", True, actual)
-        return session_id
+        return self.sessions.create_session(actual, operator)
 
     def sessions_of_operator(self) -> list[dict]:
         return self.sessions.list_sessions(current_operator())
@@ -97,7 +99,6 @@ class ChatService:
         deleted = self.sessions.delete_session(session_id)
         if deleted:
             self.memory.delete(session_id)
-        self.sessions.save_audit(session_id, operator, "delete-session", deleted, "ok" if deleted else "session not found")
         return deleted
 
     def prepare(self, body: dict | None) -> dict:
@@ -116,8 +117,8 @@ class ChatService:
             session_id = self.create_session("新对话")
         else:
             session_id = str(session_id).strip()
-        self._auto_title(session_id, message, operator)
-        return {"operator": operator, "sessionId": session_id, "message": message}
+        self._auto_title(session_id, message)
+        return {"sessionId": session_id, "message": message}
 
     def finish(self, turn: dict, outcome) -> dict:
         thought = outcome.thought or ""
@@ -135,16 +136,16 @@ class ChatService:
         stamped.append(_stamped(AIMessage(content=response["finalAnswer"]), "assistant-final"))
         self.memory.append(turn["sessionId"], stamped)
         self.sessions.touch(turn["sessionId"])
-        self.sessions.save_audit(turn["sessionId"], turn["operator"], "multi-chat", True, "used agents: " + selected)
         return response
 
     def _history(self, session_id: str):
         rows = [_clipped(row) for row in self.memory.views(session_id)]
-        messages = to_history(rows)
-        window = self.settings.memory_window_messages
-        if len(messages) <= window:
-            return messages
-        return messages[-window:]
+        return trim_messages(
+            to_history(rows),
+            max_tokens=self.settings.memory_window_messages,
+            token_counter=len,
+            strategy="last",
+        )
 
     def _assert_owns(self, session_id, operator: str) -> None:
         if not session_id or not str(session_id).strip():
@@ -155,7 +156,7 @@ class ChatService:
         if not _same(session.get("operatorId"), operator):
             raise BusinessError("无权访问该会话")
 
-    def _auto_title(self, session_id: str, message: str, operator: str) -> None:
+    def _auto_title(self, session_id: str, message: str) -> None:
         session = self.sessions.get_session(session_id)
         if session is None:
             return
@@ -165,10 +166,8 @@ class ChatService:
         if self.memory.messages(session_id):
             return
         generated = _title(message)
-        if not generated:
-            return
-        if self.sessions.update_title(session_id, generated):
-            self.sessions.save_audit(session_id, operator, "rename-session", True, generated)
+        if generated:
+            self.sessions.update_title(session_id, generated)
 
 
 def _same(stored, current) -> bool:

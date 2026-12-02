@@ -34,33 +34,29 @@ class SessionStore:
                 created_at TEXT,
                 updated_at TEXT
             );
-            CREATE TABLE IF NOT EXISTS audit (
-                id TEXT PRIMARY KEY,
-                session_id TEXT,
-                operator_id TEXT,
-                action TEXT,
-                success INTEGER,
-                message TEXT,
-                created_at TEXT
-            );
             """
         )
         self._conn.commit()
 
-    def close(self) -> None:
-        with self._lock:
-            self._conn.close()
-
     def create_session(self, title: str, operator_id: str) -> str:
         session_id = str(uuid.uuid4())
+        self.ensure_session(session_id, title, operator_id)
+        return session_id
+
+    def ensure_session(self, session_id: str, title: str, operator_id: str) -> None:
         now = now_text()
         with self._lock:
-            self._conn.execute(
-                "INSERT INTO session (session_id, title, operator_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                (session_id, title, operator_id, now, now),
-            )
-            self._conn.commit()
-        return session_id
+            row = self._conn.execute("SELECT session_id FROM session WHERE session_id = ?", (session_id,)).fetchone()
+            if row:
+                return
+            try:
+                self._conn.execute(
+                    "INSERT INTO session (session_id, title, operator_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (session_id, title, operator_id, now, now),
+                )
+                self._conn.commit()
+            except sqlite3.IntegrityError:
+                self._conn.rollback()
 
     def get_session(self, session_id: str) -> dict | None:
         with self._lock:
@@ -95,14 +91,6 @@ class SessionStore:
             self._conn.execute(
                 "UPDATE session SET updated_at = ? WHERE session_id = ?",
                 (now_text(), session_id),
-            )
-            self._conn.commit()
-
-    def save_audit(self, session_id: str, operator_id: str, action: str, success: bool, message: str) -> None:
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO audit (id, session_id, operator_id, action, success, message, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (str(uuid.uuid4()), session_id, operator_id, action, 1 if success else 0, message, now_text()),
             )
             self._conn.commit()
 

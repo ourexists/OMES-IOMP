@@ -24,11 +24,13 @@
 
 多轮带入模型的历史是最近 6 条，每条 1500 字。消息接近 4000 token 时，更早的一段由 `SummarizationMiddleware` 压成摘要，最近 4 条保持原文。请求带 `num_ctx: 16384`。思考内容不回灌到下一轮。流式事件名是 `session`、`status`、`thought`、`answer`、`final`、`done`，失败时是 `error`。路由过程不推给浏览器。
 
+管理端聊天窗走 CopilotKit。浏览器访问 `/inspection/ai/copilotkit`，仍由网关转到本服务。`default` 沿用上面的路由；其余执行器 id 固定进入对应节点。会话 id 与原来的 `sessionId` 是同一条记录。
+
 ## 状态与配置
 
 会话标题和操作人写在本目录 `data/sessions.db`。对话内容用 LangGraph 的 `PostgresSaver`，一个会话一条线程。连接读仓库 `config/config.properties` 里的 `db_host`、`db_schema`、`db_username`、`db_password`，和其它模块同一个库。
 
-知识库向量默认在 Qdrant 集合 `omes_inspection_kb_langgraph`。文档列表只留在当前进程，重启后列表为空，向量还在。
+知识库向量默认在 Qdrant 集合 `omes_inspection_kb_langgraph`，读写用 LangChain 的 `QdrantVectorStore`。文档列表只留在当前进程，重启后列表为空，向量还在。更早直接写入的向量是扁平 payload，需要重新入库才能被检索到。
 
 | 变量 | 用途 | 未设置时 |
 | --- | --- | --- |

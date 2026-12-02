@@ -1,5 +1,6 @@
 import io
 import json
+import uuid
 import zipfile
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -21,10 +22,11 @@ class FakeOrchestrator:
     def run(self, messages):
         return Outcome("device-agent", "先看数量", "在线 3 台")
 
-    def events(self, messages):
+    def events(self, messages, selected=None):
+        agent = selected or "device-agent"
         yield ("thought", "先看数量")
         yield ("answer", "在线 3 台")
-        yield ("outcome", Outcome("device-agent", "先看数量", "在线 3 台"))
+        yield ("outcome", Outcome(agent, "先看数量", "在线 3 台"))
 
 
 def _app(tmp_path):
@@ -111,6 +113,59 @@ def test_chat_session_and_stream(tmp_path):
     )
 
 
+def test_copilot_runtime_uses_the_same_session(tmp_path):
+    app, _knowledge = _app(tmp_path)
+    client = TestClient(app)
+    headers = {"x-omes-internal-key": "test-key", "x-route-era-user": json.dumps({"userInfo": {"id": "u1"}})}
+    info = client.get("/inspection/ai/copilotkit/info", headers=headers)
+    assert info.status_code == 200
+    agents = info.json()["agents"]
+    assert "default" in agents
+    assert "device-agent" in agents
+    assert info.json()["mode"] == "sse"
+    missing = client.post("/inspection/ai/copilotkit/agent/missing/run", headers=headers, json={})
+    assert missing.status_code == 404
+
+    thread_id = str(uuid.uuid4())
+    with client.stream(
+        "POST",
+        "/inspection/ai/copilotkit/agent/device-agent/run",
+        headers=headers,
+        json={
+            "threadId": thread_id,
+            "runId": "run-1",
+            "messages": [{"id": "m1", "role": "user", "content": "现在有几台设备在线"}],
+        },
+    ) as response:
+        raw = "".join(response.iter_text())
+    assert "TEXT_MESSAGE_CONTENT" in raw
+    assert "在线 3 台" in raw
+    assert "REASONING_MESSAGE_CONTENT" in raw
+    assert "RUN_FINISHED" in raw
+    listed = client.get("/inspection/ai/copilotkit/threads", headers=headers).json()["threads"]
+    assert listed[0]["id"] == thread_id
+    assert listed[0]["name"].startswith("现在有几台设备在线")
+    replay = client.post(
+        "/inspection/ai/copilotkit/agent/default/connect",
+        headers=headers,
+        json={"threadId": thread_id},
+    )
+    assert "MESSAGES_SNAPSHOT" in replay.text
+    assert "在线 3 台" in replay.text
+    other = {"x-omes-internal-key": "test-key", "x-route-era-user": json.dumps({"userInfo": {"id": "u2"}})}
+    hidden = client.post(
+        "/inspection/ai/copilotkit/agent/default/connect",
+        headers=other,
+        json={"threadId": thread_id},
+    )
+    assert "在线 3 台" not in hidden.text
+    stopped = client.post(
+        "/inspection/ai/copilotkit/agent/default/stop/" + thread_id,
+        headers=headers,
+    )
+    assert stopped.json()["stopped"] is True
+
+
 def test_knowledge_ingest_and_extract(tmp_path):
     app, knowledge = _app(tmp_path)
     client = TestClient(app)
@@ -184,6 +239,44 @@ def test_chat_model_requests_the_java_context_size():
     settings = Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:9/v1")
     model = build_chat_model(settings)
     assert model.extra_body["options"]["num_ctx"] == 16384
+
+    ollama = build_chat_model(Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:11434/v1"))
+    assert ollama.num_ctx == 16384
+    assert ollama.base_url == "http://127.0.0.1:11434"
+
+
+def test_ollama_embeddings_use_the_langchain_client(monkeypatch):
+    captured = {}
+
+    class FakeEmbeddings:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def embed_query(self, text):
+            return [0.1, 0.2]
+
+    monkeypatch.setattr("langchain_ollama.OllamaEmbeddings", FakeEmbeddings)
+    base = KnowledgeBase(Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:11434/v1"))
+    assert base._embed_or_none("设备") == [0.1, 0.2]
+    assert captured["model"] == Settings().embed_model
+    assert captured["base_url"] == "http://127.0.0.1:11434"
+
+
+def test_openai_embeddings_use_the_langchain_client(monkeypatch):
+    captured = {}
+
+    class FakeEmbeddings:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def embed_query(self, text):
+            return [0.3]
+
+    monkeypatch.setattr("langchain_openai.OpenAIEmbeddings", FakeEmbeddings)
+    base = KnowledgeBase(Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:9/v1", api_key="k"))
+    assert base._embed_or_none("设备") == [0.3]
+    assert captured["base_url"] == "http://127.0.0.1:9/v1"
+    assert captured["check_embedding_ctx_length"] is False
 
 
 def test_session_store_isolates_operators(tmp_path):

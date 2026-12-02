@@ -1,5 +1,5 @@
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -7,6 +7,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TSV = ROOT / "portal-apis.tsv"
 SHARED_DB = ROOT.parent / "config" / "config.properties"
+
+
+def ollama_host(base_url: str) -> str | None:
+    """Ollama 原生地址。OpenAI 兼容的 /v1 后缀去掉，其它地址返回 None。"""
+    parsed = urlparse(base_url or "")
+    if parsed.port != 11434 or not parsed.scheme or not parsed.hostname:
+        return None
+    return f"{parsed.scheme}://{parsed.hostname}:{parsed.port}"
 
 
 def _shared_db(name: str, fallback: str) -> str:
@@ -64,9 +72,6 @@ class Settings(BaseSettings):
     max_history: int = Field(20, validation_alias=AliasChoices("AI_MAX_HISTORY"))
     memory_window: int = Field(6, validation_alias=AliasChoices("AI_MEMORY_WINDOW"))
     max_message_length: int = Field(2000, validation_alias=AliasChoices("AI_MAX_MESSAGE_LENGTH"))
-    short_term_ttl_minutes: int = Field(
-        120, validation_alias=AliasChoices("AI_AGENT_SESSION_SHORT_TERM_TTL_MINUTES")
-    )
     session_db: Path = Field(ROOT / "data" / "sessions.db", validation_alias=AliasChoices("AI_SESSION_DB"))
     db_host: str = Field(_shared_db("db_host", "127.0.0.1:5432"), validation_alias=AliasChoices("db_host", "DB_HOST"))
     db_schema: str = Field(_shared_db("db_schema", "omes"), validation_alias=AliasChoices("db_schema", "DB_SCHEMA"))
