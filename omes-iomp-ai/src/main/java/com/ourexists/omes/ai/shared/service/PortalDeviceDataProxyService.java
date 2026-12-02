@@ -1,16 +1,11 @@
 package com.ourexists.omes.ai.shared.service;
 
-import com.ourexists.era.framework.core.exceptions.BusinessException;
-import com.ourexists.omes.ai.config.AgentProperties;
-import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
+import com.ourexists.omes.ai.web.BusinessException;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
-import java.util.Enumeration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,12 +13,13 @@ import java.util.Map;
 @Service
 public class PortalDeviceDataProxyService {
 
-    private final RestTemplate restTemplate;
-    private final AgentProperties properties;
+    private static final DateTimeFormatter PORTAL_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+            .withZone(ZoneId.of("GMT+8"));
 
-    public PortalDeviceDataProxyService(RestTemplate restTemplate, AgentProperties properties) {
-        this.restTemplate = restTemplate;
-        this.properties = properties;
+    private final PortalHttpClient portalHttpClient;
+
+    public PortalDeviceDataProxyService(PortalHttpClient portalHttpClient) {
+        this.portalHttpClient = portalHttpClient;
     }
 
     public String summarizeDevice(String queryText, Map<String, Object> filters) {
@@ -43,34 +39,84 @@ public class PortalDeviceDataProxyService {
                 + " 台；点检记录 " + inspectRecords.size() + " 条。建议优先排查告警设备并核对最近点检项。";
     }
 
-    private Map<String, Object> buildEquipQuery(String keyword, int pageSize) {
+    public String summarizeAlarm(String queryText, Map<String, Object> filters) {
+        int pageSize = clamp(asInt(filters, "pageSize", 10), 1, 50);
+        int days = clamp(asInt(filters, "days", 7), 1, 30);
+        String sn = firstNonBlank(asText(filters, "sn"), asText(filters, "equipSn"));
+        if (sn.isBlank()) {
+            String keyword = normalizeKeyword(queryText);
+            if (looksLikeEquipCode(keyword)) {
+                sn = keyword;
+            }
+        }
+        List<?> alarms = callList("/equipRecordAlarm/selectByPage", buildAlarmQuery(sn, pageSize, days, filters));
+        return "告警汇总：近 " + days + " 天告警记录 " + alarms.size() + " 条。请按设备编号核对告警起止时间，不要猜测根因。";
+    }
+
+    Map<String, Object> buildEquipQuery(String keyword, int pageSize) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("page", 1);
         payload.put("pageSize", pageSize);
         payload.put("needRealtime", true);
-        if (!keyword.isBlank()) {
-            payload.put("name", keyword);
-            payload.put("selfCode", keyword);
+        if (keyword != null && !keyword.isBlank()) {
+            if (looksLikeEquipCode(keyword)) {
+                payload.put("selfCode", keyword);
+            } else {
+                payload.put("name", keyword);
+            }
         }
         return payload;
     }
 
-    private Map<String, Object> buildInspectRecordQuery(String keyword, int pageSize, int days) {
+    Map<String, Object> buildInspectRecordQuery(String keyword, int pageSize, int days) {
+        int actualDays = Math.max(1, days);
+        Instant end = Instant.now();
+        Instant start = end.minusSeconds(actualDays * 24L * 3600L);
         Map<String, Object> payload = new HashMap<>();
         payload.put("page", 1);
         payload.put("pageSize", pageSize);
-        payload.put("days", days);
-        if (!keyword.isBlank()) {
+        payload.put("recordTimeStart", PORTAL_TIME.format(start));
+        payload.put("recordTimeEnd", PORTAL_TIME.format(end));
+        if (keyword != null && !keyword.isBlank()) {
             payload.put("equipName", keyword);
         }
         return payload;
     }
 
+    static boolean looksLikeEquipCode(String keyword) {
+        if (keyword == null || keyword.isBlank()) {
+            return false;
+        }
+        for (int i = 0; i < keyword.length(); ) {
+            int codePoint = keyword.codePointAt(i);
+            if (Character.isWhitespace(codePoint) || Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN) {
+                return false;
+            }
+            i += Character.charCount(codePoint);
+        }
+        return true;
+    }
+
+    private Map<String, Object> buildAlarmQuery(String sn, int pageSize, int days, Map<String, Object> filters) {
+        Instant end = Instant.now();
+        Instant start = end.minusSeconds(Math.max(1, days) * 24L * 3600L);
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("page", 1);
+        payload.put("pageSize", pageSize);
+        payload.put("startDate", PORTAL_TIME.format(start));
+        payload.put("endDate", PORTAL_TIME.format(end));
+        if (sn != null && !sn.isBlank()) {
+            payload.put("sn", sn);
+        }
+        Integer state = asInteger(filters == null ? null : filters.get("state"));
+        if (state != null) {
+            payload.put("state", state);
+        }
+        return payload;
+    }
+
     private List<?> callList(String path, Map<String, Object> payload) {
-        String url = trimEndSlash(properties.getPortalBaseUrl()) + path;
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(payload, buildForwardHeaders());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> response = restTemplate.postForObject(url, entity, Map.class);
+        Map<String, Object> response = portalHttpClient.post(path, payload);
         if (response == null) {
             return List.of();
         }
@@ -86,10 +132,7 @@ public class PortalDeviceDataProxyService {
     }
 
     private Map<String, Object> callMap(String path, Map<String, Object> payload) {
-        String url = trimEndSlash(properties.getPortalBaseUrl()) + path;
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(payload, buildForwardHeaders());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> response = restTemplate.postForObject(url, entity, Map.class);
+        Map<String, Object> response = portalHttpClient.post(path, payload);
         if (response == null) {
             return Map.of();
         }
@@ -106,46 +149,6 @@ public class PortalDeviceDataProxyService {
             map.put(String.valueOf(entry.getKey()), entry.getValue());
         }
         return map;
-    }
-
-    private HttpHeaders buildForwardHeaders() {
-        HttpHeaders headers = new HttpHeaders();
-        ServletRequestAttributes attrs = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
-        if (attrs == null) {
-            return headers;
-        }
-        HttpServletRequest request = attrs.getRequest();
-        copyHeaderIfPresent(request, headers, "Authorization");
-        copyHeaderIfPresent(request, headers, "x-era-platform");
-        copyHeaderIfPresent(request, headers, "x-route-tenant");
-        copyHeaderIfPresent(request, headers, "token");
-        copyHeaderIfPresent(request, headers, "x-token");
-        copyHeaderIfPresent(request, headers, "x-access-token");
-        copyHeaderIfPresent(request, headers, "access-token");
-        copyHeaderIfPresent(request, headers, "era-token");
-        copyHeaderIfPresent(request, headers, "x-era-token");
-        copyXHeaders(request, headers);
-        return headers;
-    }
-
-    private void copyHeaderIfPresent(HttpServletRequest request, HttpHeaders headers, String name) {
-        String value = request.getHeader(name);
-        if (value != null && !value.trim().isEmpty()) {
-            headers.add(name, value);
-        }
-    }
-
-    private void copyXHeaders(HttpServletRequest request, HttpHeaders headers) {
-        Enumeration<String> names = request.getHeaderNames();
-        if (names == null) {
-            return;
-        }
-        while (names.hasMoreElements()) {
-            String name = names.nextElement();
-            if (name != null && name.toLowerCase().startsWith("x-") && !headers.containsKey(name)) {
-                copyHeaderIfPresent(request, headers, name);
-            }
-        }
     }
 
     private String normalizeKeyword(String queryText) {
@@ -171,20 +174,21 @@ public class PortalDeviceDataProxyService {
     }
 
     private int asInt(Map<String, Object> filters, String key, int defaultValue) {
-        if (filters == null || key == null) {
-            return defaultValue;
-        }
-        Object value = filters.get(key);
+        Integer value = asInteger(filters == null ? null : filters.get(key));
+        return value == null ? defaultValue : value;
+    }
+
+    private Integer asInteger(Object value) {
         if (value instanceof Number number) {
             return number.intValue();
         }
         if (value == null) {
-            return defaultValue;
+            return null;
         }
         try {
             return Integer.parseInt(String.valueOf(value).trim());
         } catch (Exception ignored) {
-            return defaultValue;
+            return null;
         }
     }
 
@@ -202,15 +206,5 @@ public class PortalDeviceDataProxyService {
             }
         }
         return "";
-    }
-
-    private String trimEndSlash(String value) {
-        if (value == null || value.isEmpty()) {
-            return "";
-        }
-        if (value.endsWith("/")) {
-            return value.substring(0, value.length() - 1);
-        }
-        return value;
     }
 }

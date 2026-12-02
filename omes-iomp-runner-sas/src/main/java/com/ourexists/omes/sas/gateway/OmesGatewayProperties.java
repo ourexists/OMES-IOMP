@@ -25,6 +25,11 @@ public class OmesGatewayProperties {
     private String adminUrl = "http://127.0.0.1:10010";
 
     /**
+     * OMES-AI upstream base URL. Paths under /inspection/ai/ are proxied here.
+     */
+    private String aiUrl = "http://127.0.0.1:10011";
+
+    /**
      * Ant-style patterns handled locally by SAS (not proxied).
      */
     private String[] localPaths = {

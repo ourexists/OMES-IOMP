@@ -2,36 +2,29 @@ package com.ourexists.omes.ai.shared.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.ourexists.era.framework.core.exceptions.BusinessException;
-import com.ourexists.omes.ai.config.AgentProperties;
+import com.ourexists.omes.ai.web.BusinessException;
 import com.ourexists.omes.ai.knowledge.model.InspectionReportRequest;
 import com.ourexists.omes.ai.knowledge.model.InspectRecordDto;
 import com.ourexists.omes.ai.knowledge.model.InspectRecordItemDto;
 import com.ourexists.omes.ai.knowledge.model.InspectRecordPageQuery;
-import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.time.Instant;
-import java.util.*;
+import java.util.Collections;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Service
 public class InspectionRecordQueryService {
 
-    private final AgentProperties properties;
-    private final RestTemplate restTemplate;
+    private final PortalHttpClient portalHttpClient;
     private final ObjectMapper objectMapper;
 
-    public InspectionRecordQueryService(AgentProperties properties,
-                                        RestTemplate restTemplate,
-                                        ObjectMapper objectMapper) {
-        this.properties = properties;
-        this.restTemplate = restTemplate;
+    public InspectionRecordQueryService(PortalHttpClient portalHttpClient, ObjectMapper objectMapper) {
+        this.portalHttpClient = portalHttpClient;
         this.objectMapper = objectMapper;
     }
 
@@ -78,13 +71,9 @@ public class InspectionRecordQueryService {
     }
 
     private List<InspectRecordDto> selectByPageViaPortal(InspectRecordPageQuery query) {
-        String baseUrl = trimEndSlash(properties.getPortalBaseUrl());
-        String url = baseUrl + "/inspection/record/selectByPage";
         Map<String, Object> payload = objectMapper.convertValue(query, new TypeReference<Map<String, Object>>() {
         });
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(payload, buildForwardHeaders());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> response = restTemplate.postForObject(url, entity, Map.class);
+        Map<String, Object> response = portalHttpClient.post("/inspection/record/selectByPage", payload);
         if (response == null) {
             return Collections.emptyList();
         }
@@ -99,55 +88,5 @@ public class InspectionRecordQueryService {
         return list.stream()
                 .map(item -> objectMapper.convertValue(item, InspectRecordDto.class))
                 .collect(Collectors.toList());
-    }
-
-    private HttpHeaders buildForwardHeaders() {
-        HttpHeaders headers = new HttpHeaders();
-        ServletRequestAttributes attrs = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
-        if (attrs == null) {
-            return headers;
-        }
-        HttpServletRequest request = attrs.getRequest();
-        copyHeaderIfPresent(request, headers, "Authorization");
-        copyHeaderIfPresent(request, headers, "x-era-platform");
-        copyHeaderIfPresent(request, headers, "x-route-tenant");
-        copyHeaderIfPresent(request, headers, "token");
-        copyHeaderIfPresent(request, headers, "x-token");
-        copyHeaderIfPresent(request, headers, "x-access-token");
-        copyHeaderIfPresent(request, headers, "access-token");
-        copyHeaderIfPresent(request, headers, "era-token");
-        copyHeaderIfPresent(request, headers, "x-era-token");
-        copyXHeaders(request, headers);
-        return headers;
-    }
-
-    private void copyHeaderIfPresent(HttpServletRequest request, HttpHeaders headers, String name) {
-        String value = request.getHeader(name);
-        if (value != null && !value.trim().isEmpty()) {
-            headers.add(name, value);
-        }
-    }
-
-    private void copyXHeaders(HttpServletRequest request, HttpHeaders headers) {
-        Enumeration<String> names = request.getHeaderNames();
-        if (names == null) {
-            return;
-        }
-        while (names.hasMoreElements()) {
-            String name = names.nextElement();
-            if (name != null && name.toLowerCase().startsWith("x-") && !headers.containsKey(name)) {
-                copyHeaderIfPresent(request, headers, name);
-            }
-        }
-    }
-
-    private String trimEndSlash(String value) {
-        if (value == null || value.isEmpty()) {
-            return "";
-        }
-        if (value.endsWith("/")) {
-            return value.substring(0, value.length() - 1);
-        }
-        return value;
     }
 }

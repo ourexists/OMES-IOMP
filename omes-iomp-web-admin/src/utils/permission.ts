@@ -68,13 +68,49 @@ export function permissionGrantsLocalFile(nodes: PermissionNode[] = []): boolean
   })
 }
 
+/** 旧 AI 前端（Next，:3000）菜单地址改挂到管理端页面。 */
+export function resolvePermissionViewPath(url?: string | null): string {
+  const raw = (url || '').trim()
+  if (!raw) {
+    return '/'
+  }
+  const legacy = legacyAiViewPath(raw)
+  if (legacy) {
+    return legacy
+  }
+  return normalizeRoutePath(raw)
+}
+
+function legacyAiViewPath(raw: string): string | null {
+  const absolute = raw.replace(/^\/+/, '')
+  if (!/^https?:\/\//i.test(absolute)) {
+    return null
+  }
+  try {
+    const parsed = new URL(absolute)
+    if (parsed.port !== '3000') {
+      return null
+    }
+    const path = parsed.pathname.replace(/\/+$/, '') || '/'
+    if (path === '/knowledge') {
+      return '/view/ai_knowledge'
+    }
+    if (path === '/') {
+      return '/view/ai_chat'
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
 export function collectAccessiblePaths(nodes: PermissionNode[] = []): Set<string> {
   const paths = new Set<string>(['/view/overview'])
   flattenPermissions(filterMenuTree(nodes)).forEach((node) => {
     if (!node.url) {
       return
     }
-    const raw = normalizeRoutePath(node.url)
+    const raw = resolvePermissionViewPath(node.url)
     paths.add(raw)
     if (!raw.startsWith('/view/')) {
       paths.add(`/view/${raw.replace(/^\//, '')}`)
@@ -105,7 +141,7 @@ export function canAccessLocalFilePath(
 export function findPermissionByUrl(nodes: PermissionNode[] = [], url: string): PermissionNode | null {
   const normalized = normalizeRoutePath(url)
   for (const node of flattenPermissions(filterMenuTree(nodes))) {
-    if (node.url && normalizeRoutePath(node.url) === normalized) {
+    if (node.url && resolvePermissionViewPath(node.url) === normalized) {
       return node
     }
   }

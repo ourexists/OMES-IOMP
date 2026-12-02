@@ -19,7 +19,6 @@ java -jar omes-iomp-ai/target/omes-iomp-ai-1.0.1-SNAPSHOT.jar
 | --- | --- |
 | [application.yml](src/main/resources/application.yml) | 服务、Redis、模型和向量库配置及默认值 |
 | [application-db-postgres.yml](src/main/resources/application-db-postgres.yml) | PostgreSQL 数据源 |
-| [ai-agent-chain.json](src/main/resources/ai-agent-chain.json) | 内置编排配置 |
 | [.env.example](.env.example) | 环境变量示例 |
 | [env.prod.example](deploy/env.prod.example) | 英文注释的生产变量模板 |
 | [env.prod.zh-CN.example](deploy/env.prod.zh-CN.example) | 中文注释的生产变量模板 |
@@ -28,21 +27,9 @@ java -jar omes-iomp-ai/target/omes-iomp-ai-1.0.1-SNAPSHOT.jar
 
 ## 编排与模型
 
-`AI_AGENT_CHAIN_CONFIG_PATH` 默认指向工作目录下的 `config/ai-agent-chain.json`。外部文件不存在时，加载器读取 classpath 内置配置；解析失败时退回代码默认配置并记录警告。
+执行器在 `InspectionOrchestrator` 里用 Spring AI Alibaba 的 `ReactAgent.builder()` 组装，再交给 `LlmRoutingAgent` 按各执行器的 `description` 选择。单个执行器的结果由框架直接返回。模型和连接使用 Spring AI 配置 `spring.ai.openai.*`。
 
-需要自定义时，将 [内置编排文件](src/main/resources/ai-agent-chain.json) 复制到部署目录并修改，再设置 `AI_AGENT_CHAIN_CONFIG_PATH`。旧模板提到的 `config/ai-agent-chain.multi-provider.example.json` 当前不在仓库中，使用模板时应替换成实际文件路径。
-
-节点通过 `provider` 和 `model` 选择模型，按实际使用的供应商设置密钥：
-
-| provider | API Key | 地址配置 |
-| --- | --- | --- |
-| `openai` | `OPENAI_API_KEY` | `OPENAI_BASE_URL` |
-| `deepseek` | `DEEPSEEK_API_KEY` | `DEEPSEEK_BASE_URL` |
-| `qwen` | `QWEN_API_KEY` | `QWEN_BASE_URL` |
-| `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_BASE_URL`，需配置兼容端点 |
-| `gemini` | `GEMINI_API_KEY` | `GEMINI_BASE_URL`，需配置兼容端点 |
-
-上述 provider 的接入方式以本模块实现为准；Anthropic、Gemini 的地址没有内置默认值，需提供实现所使用的 OpenAI 兼容接口。`AI_DEFAULT_PROVIDER` 默认 `openai`，不能代替节点自己的 provider 配置。
+本地默认走 Docker Model Runner：`DMR_API_KEY`、`DMR_BASE_URL`（需带 `/v1`）、`DMR_CHAT_MODEL`、`DMR_EMBED_MODEL`。要换端点时设置 `SPRING_AI_OPENAI_API_KEY`、`SPRING_AI_OPENAI_BASE_URL`、`SPRING_AI_OPENAI_CHAT_MODEL`、`SPRING_AI_OPENAI_EMBEDDING_MODEL`，这些环境变量会覆盖 yml。兼容 OpenAI 协议的服务直接改这四个值。
 
 ## 部署变量
 
@@ -55,7 +42,9 @@ java -jar omes-iomp-ai/target/omes-iomp-ai-1.0.1-SNAPSHOT.jar
 | `QDRANT_HOST`、`QDRANT_PORT` | 默认 `localhost:6334` |
 | `QDRANT_COLLECTION` | 默认 `omes_inspection_kb` |
 | `QDRANT_API_KEY`、`QDRANT_USE_TLS` | 向量库鉴权与 TLS，TLS 默认 `false` |
-| `OPENAI_EMBEDDING_MODEL` | 向量检索所用 embedding 模型配置 |
+| `SPRING_AI_OPENAI_API_KEY`、`SPRING_AI_OPENAI_BASE_URL` | 覆盖 `spring.ai.openai` 的密钥和地址 |
+| `SPRING_AI_OPENAI_CHAT_MODEL`、`SPRING_AI_OPENAI_EMBEDDING_MODEL` | 对话模型和向量模型 |
+| `DMR_API_KEY`、`DMR_BASE_URL`、`DMR_CHAT_MODEL`、`DMR_EMBED_MODEL` | 未设置 Spring AI 变量时的本地默认值 |
 | `AI_AGENT_SESSION_SHORT_TERM_TTL_MINUTES` | 短期会话保留时间，默认 120 分钟 |
 
-部署时核对编排文件是否成功加载、节点模型和密钥是否对应，以及 PostgreSQL、Redis、向量库和 Admin 是否可达。未使用供应商的 Key 可留空。
+部署时核对 `spring.ai.openai` 的地址和密钥是否对应，以及 PostgreSQL、Redis、向量库和 Admin 是否可达。

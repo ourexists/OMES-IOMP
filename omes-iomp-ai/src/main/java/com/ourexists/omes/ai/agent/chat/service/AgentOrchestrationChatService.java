@@ -1,11 +1,8 @@
 package com.ourexists.omes.ai.agent.chat.service;
 
-import com.ourexists.era.framework.core.exceptions.BusinessException;
-import com.ourexists.era.framework.core.user.UserContext;
-import com.ourexists.omes.ai.agent.agent.AgentExecutor;
-import com.ourexists.omes.ai.agent.aiservice.AiAgentFactory;
-import com.ourexists.omes.ai.agent.aiservice.OrchestratorAggregateAiAgent;
-import com.ourexists.omes.ai.agent.aiservice.OrchestratorRouterAiAgent;
+import com.ourexists.omes.ai.agent.orchestrator.InspectionOrchestrator;
+import com.ourexists.omes.ai.web.BusinessException;
+import com.ourexists.omes.ai.web.CurrentOperator;
 import com.ourexists.omes.ai.agent.chat.store.AgentSessionStore;
 import com.ourexists.omes.ai.config.AgentProperties;
 import com.ourexists.omes.ai.agent.model.AgentChatConfigResponse;
@@ -13,103 +10,46 @@ import com.ourexists.omes.ai.agent.model.AgentChatNodeReply;
 import com.ourexists.omes.ai.agent.model.AgentChatRequest;
 import com.ourexists.omes.ai.agent.model.AgentChatResponse;
 import com.ourexists.omes.ai.agent.model.AgentMessageDto;
-import com.ourexists.omes.ai.agent.memory.AgentSessionChatMemoryStore;
 import com.ourexists.omes.ai.agent.model.AgentSessionDto;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.lang.reflect.Method;
-import java.util.Map;
 
 @Service
 public class AgentOrchestrationChatService {
 
-    private static final String DISPATCH_AGENT = "dispatch-agent";
-    private static final String DEVICE_AGENT = "device-agent";
-    private static final String DATA_AGENT = "data-agent";
-    private static final String ALARM_AGENT = "alarm-agent";
-
     private final AgentProperties properties;
-    private final AiAgentFactory aiAgentFactory;
     private final AgentSessionStore sessionStore;
-    private final AgentSessionChatMemoryStore chatMemoryStore;
-    private final Map<String, AgentExecutor> executorMap;
+    private final InspectionOrchestrator orchestrator;
 
     public AgentOrchestrationChatService(AgentProperties properties,
-                                         AiAgentFactory aiAgentFactory,
                                          AgentSessionStore sessionStore,
-                                         AgentSessionChatMemoryStore chatMemoryStore,
-                                         List<AgentExecutor> executors) {
+                                         InspectionOrchestrator orchestrator) {
         this.properties = properties;
-        this.aiAgentFactory = aiAgentFactory;
         this.sessionStore = sessionStore;
-        this.chatMemoryStore = chatMemoryStore;
-        this.executorMap = new HashMap<>();
-        if (executors != null) {
-            for (AgentExecutor executor : executors) {
-                if (executor == null || executor.id() == null || executor.id().isBlank()) {
-                    continue;
-                }
-                this.executorMap.put(executor.id(), executor);
-            }
-        }
+        this.orchestrator = orchestrator;
     }
 
     public AgentChatResponse chat(AgentChatRequest request) {
-        if (request == null) {
-            throw new BusinessException("请求体不能为空");
-        }
-        String message = request.getMessage() == null ? "" : request.getMessage().trim();
-        if (message.isEmpty()) {
-            throw new BusinessException("消息不能为空");
-        }
-        int maxMessageLength = Math.max(100, properties.getMultiAgent().getMaxMessageLength());
-        if (message.length() > maxMessageLength) {
-            throw new BusinessException("消息长度超限，最大允许 " + maxMessageLength + " 字符");
-        }
-        String operator = resolveCurrentOperator();
-        String sessionId = ensureSession(request.getSessionId(), operator);
-        autoTitleSessionIfNeeded(sessionId, message, operator);
+        Turn turn = startTurn(request);
+        return finishTurn(turn, turn.finalAnswer);
+    }
 
-        List<AgentChatNodeReply> replies = new ArrayList<>();
-        List<String> usedAgents = new ArrayList<>();
-        String historyText = normalizeHistory(sessionId, request.getHistory());
-        String provider = "openai";
-        String model = "gpt-4o-mini";
-        String selectedAgentId = selectAgentByIntent(message, historyText, provider, model);
-        AgentExecutor selectedAgent = executorMap.get(selectedAgentId);
-        if (selectedAgent == null) {
-            selectedAgentId = DISPATCH_AGENT;
-            selectedAgent = executorMap.get(selectedAgentId);
+    public void streamChat(AgentChatRequest request, ChatStreamSink sink) throws Exception {
+        Turn turn = startTurn(request);
+        sink.onSession(turn.sessionId);
+        if (turn.nodeReply != null) {
+            sink.onNodeReply(turn.nodeReply);
         }
-        if (selectedAgent == null) {
-            throw new BusinessException("未找到可用Agent执行器");
+        if (turn.finalAnswer != null && !turn.finalAnswer.isBlank()) {
+            sink.onDelta(turn.finalAnswer);
         }
-        String agentAnswer = selectedAgent.execute(sessionId, message, historyText, provider, model);
-        AgentChatNodeReply routed = new AgentChatNodeReply();
-        routed.setAgentName(selectedAgentId);
-        routed.setRole(selectedAgent.role());
-        routed.setContent(agentAnswer);
-        replies.add(routed);
-        usedAgents.add(selectedAgentId);
-
-        AgentChatResponse response = new AgentChatResponse();
-        response.setNodeReplies(replies);
-        String finalAnswer = aggregateFinalAnswer(message, historyText, selectedAgentId, agentAnswer, provider, model);
-        response.setFinalAnswer(finalAnswer);
-        response.setUsedAgents(usedAgents);
-        response.setSessionId(sessionId);
-
-        sessionStore.appendMessage(sessionId, "user", message);
-        for (AgentChatNodeReply reply : replies) {
-            sessionStore.appendMessage(sessionId, reply.getAgentName(), reply.getContent());
-        }
-        sessionStore.appendMessage(sessionId, "assistant-final", finalAnswer);
-        sessionStore.saveAudit(sessionId, operator, "multi-chat", true, "used agents: " + String.join(",", usedAgents));
-        return response;
+        sink.onComplete(finishTurn(turn, turn.finalAnswer));
     }
 
     public AgentChatConfigResponse config() {
@@ -122,7 +62,7 @@ public class AgentOrchestrationChatService {
         response.setMemoryWindowMessages(window);
         response.setShortTermTtlMinutes(Math.max(1, properties.getSession().getShortTermTtlMinutes()));
         response.setMaxMessageLength(Math.max(100, properties.getMultiAgent().getMaxMessageLength()));
-        response.setEnabledAgents(List.of(DISPATCH_AGENT, DEVICE_AGENT, DATA_AGENT, ALARM_AGENT));
+        response.setEnabledAgents(orchestrator.agentIds());
         return response;
     }
 
@@ -135,11 +75,15 @@ public class AgentOrchestrationChatService {
     }
 
     public List<AgentSessionDto> sessions() {
-        return sessionStore.listSessions();
+        return sessionStore.listSessions(resolveCurrentOperator());
     }
 
     public List<AgentMessageDto> messages(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
+            return Collections.emptyList();
+        }
+        AgentSessionDto session = sessionStore.getSession(sessionId);
+        if (session == null || !sameOperator(session.getOperatorId(), resolveCurrentOperator())) {
             return Collections.emptyList();
         }
         return sessionStore.listMessages(sessionId);
@@ -150,39 +94,13 @@ public class AgentOrchestrationChatService {
             return false;
         }
         String operator = resolveCurrentOperator();
-        boolean deleted = sessionStore.deleteSession(sessionId);
-        if (deleted) {
-            chatMemoryStore.deleteMessages(sessionId);
+        AgentSessionDto session = sessionStore.getSession(sessionId);
+        if (session == null || !sameOperator(session.getOperatorId(), operator)) {
+            return false;
         }
+        boolean deleted = sessionStore.deleteSession(sessionId);
         sessionStore.saveAudit(sessionId, operator, "delete-session", deleted, deleted ? "ok" : "session not found");
         return deleted;
-    }
-
-    private String normalizeHistory(String sessionId, List<String> history) {
-        List<String> source = history;
-        if (sessionId != null && !sessionId.isBlank()) {
-            List<AgentMessageDto> messages = sessionStore.listMessages(sessionId);
-            if (messages != null && !messages.isEmpty()) {
-                List<String> dbHistory = new ArrayList<>();
-                for (AgentMessageDto item : messages) {
-                    dbHistory.add(item.getRole() + ": " + item.getContent());
-                }
-                source = dbHistory;
-            }
-        }
-        if (source == null || source.isEmpty()) {
-            return "";
-        }
-        int maxHistory = Math.max(1, properties.getMultiAgent().getMaxHistory());
-        int start = Math.max(0, source.size() - maxHistory);
-        StringBuilder sb = new StringBuilder();
-        for (int i = start; i < source.size(); i++) {
-            String h = source.get(i);
-            if (h != null && !h.isBlank()) {
-                sb.append("- ").append(h.trim()).append('\n');
-            }
-        }
-        return sb.toString();
     }
 
     private String ensureSession(String sessionId, String operator) {
@@ -231,74 +149,136 @@ public class AgentOrchestrationChatService {
     }
 
     private String resolveCurrentOperator() {
-        try {
-            Object user = UserContext.getUser();
-            if (user == null) return "anonymous";
-            Method getId = user.getClass().getMethod("getId");
-            Object id = getId.invoke(user);
-            if (id != null && !String.valueOf(id).isBlank()) {
-                return String.valueOf(id);
-            }
-            Method getUsername = user.getClass().getMethod("getUsername");
-            Object username = getUsername.invoke(user);
-            if (username != null && !String.valueOf(username).isBlank()) {
-                return String.valueOf(username);
-            }
-        } catch (Exception ignored) {
-        }
-        return "anonymous";
+        return CurrentOperator.id();
     }
 
-    private String selectAgentByIntent(String message, String historyText, String provider, String model) {
-        OrchestratorRouterAiAgent router = aiAgentFactory.create(OrchestratorRouterAiAgent.class, provider, model);
-        String routeInput = """
-                历史上下文：
-                %s
-                用户问题：
-                %s
-                """.formatted(
-                historyText == null ? "" : historyText,
-                message == null ? "" : message
-        );
-        String normalized = router.route(routeInput).trim().toLowerCase();
-        if (normalized.contains(DEVICE_AGENT)) {
-            return DEVICE_AGENT;
+    private Turn startTurn(AgentChatRequest request) {
+        if (request == null) {
+            throw new BusinessException("请求体不能为空");
         }
-        if (normalized.contains(DATA_AGENT)) {
-            return DATA_AGENT;
+        String message = request.getMessage() == null ? "" : request.getMessage().trim();
+        if (message.isEmpty()) {
+            throw new BusinessException("消息不能为空");
         }
-        if (normalized.contains(ALARM_AGENT)) {
-            return ALARM_AGENT;
+        int maxMessageLength = Math.max(100, properties.getMultiAgent().getMaxMessageLength());
+        if (message.length() > maxMessageLength) {
+            throw new BusinessException("消息长度超限，最大允许 " + maxMessageLength + " 字符");
         }
-        return DISPATCH_AGENT;
+        String operator = resolveCurrentOperator();
+        assertOwnsSession(request.getSessionId(), operator);
+        String sessionId = ensureSession(request.getSessionId(), operator);
+        autoTitleSessionIfNeeded(sessionId, message, operator);
+
+        List<Message> history = recentMessages(sessionId);
+        history.add(new UserMessage(message));
+        InspectionOrchestrator.Outcome outcome = orchestrator.run(history);
+        AgentChatNodeReply routed = new AgentChatNodeReply();
+        routed.setAgentName(outcome.selectedAgentId());
+        routed.setRole(roleOf(outcome.selectedAgentId()));
+        routed.setContent(outcome.agentAnswer());
+        Turn turn = new Turn();
+        turn.operator = operator;
+        turn.sessionId = sessionId;
+        turn.message = message;
+        turn.selectedAgentId = outcome.selectedAgentId();
+        turn.agentAnswer = outcome.agentAnswer();
+        turn.finalAnswer = outcome.finalAnswer();
+        turn.nodeReply = routed;
+        return turn;
     }
 
-    private String aggregateFinalAnswer(String message,
-                                        String historyText,
-                                        String selectedAgentId,
-                                        String agentAnswer,
-                                        String provider,
-                                        String model) {
-        OrchestratorAggregateAiAgent aggregator = aiAgentFactory.create(OrchestratorAggregateAiAgent.class, provider, model);
-        String prompt = """
-                用户问题：
-                %s
+    private List<Message> recentMessages(String sessionId) {
+        List<AgentMessageDto> rows = sessionStore.listMessages(sessionId);
+        if (rows == null || rows.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<Message> matched = new ArrayList<>();
+        for (AgentMessageDto row : rows) {
+            if (row == null || row.getContent() == null || row.getContent().isBlank() || row.getRole() == null) {
+                continue;
+            }
+            String role = row.getRole().trim();
+            if ("user".equalsIgnoreCase(role)) {
+                matched.add(new UserMessage(row.getContent().trim()));
+            } else if ("assistant-final".equalsIgnoreCase(role)) {
+                matched.add(new AssistantMessage(row.getContent().trim()));
+            }
+        }
+        int window = properties.getMultiAgent().getMemoryWindowMessages();
+        if (window <= 0) {
+            window = Math.max(1, properties.getMultiAgent().getMaxHistory());
+        }
+        if (matched.size() <= window) {
+            return matched;
+        }
+        return new ArrayList<>(matched.subList(matched.size() - window, matched.size()));
+    }
 
-                历史上下文：
-                %s
+    private static String roleOf(String agentId) {
+        if (agentId == null || agentId.isBlank()) {
+            return "assistant";
+        }
+        String first = agentId.split(",")[0];
+        return first.endsWith("-agent") ? first.substring(0, first.length() - "-agent".length()) : first;
+    }
 
-                已选择Agent：
-                %s
+    private AgentChatResponse finishTurn(Turn turn, String finalAnswer) {
+        AgentChatResponse response = new AgentChatResponse();
+        response.setNodeReplies(List.of(turn.nodeReply));
+        response.setFinalAnswer(finalAnswer);
+        response.setUsedAgents(turn.selectedAgentId == null || turn.selectedAgentId.isBlank()
+                ? List.of()
+                : List.of(turn.selectedAgentId.split(",")));
+        response.setSessionId(turn.sessionId);
+        sessionStore.appendMessage(turn.sessionId, "user", turn.message);
+        sessionStore.appendMessage(turn.sessionId, turn.nodeReply.getAgentName(), turn.nodeReply.getContent());
+        sessionStore.appendMessage(turn.sessionId, "assistant-final", finalAnswer);
+        sessionStore.saveAudit(turn.sessionId, turn.operator, "multi-chat", true, "used agents: " + turn.selectedAgentId);
+        return response;
+    }
 
-                Agent执行结果：
-                %s
-                """.formatted(
-                message == null ? "" : message,
-                historyText == null ? "" : historyText,
-                selectedAgentId == null ? "" : selectedAgentId,
-                agentAnswer == null ? "" : agentAnswer
-        );
-        return aggregator.aggregate(prompt);
+    private void assertOwnsSession(String sessionId, String operator) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        AgentSessionDto session = sessionStore.getSession(sessionId);
+        if (session == null) {
+            return;
+        }
+        if (!sameOperator(session.getOperatorId(), operator)) {
+            throw new BusinessException("无权访问该会话");
+        }
+    }
+
+    private boolean sameOperator(String stored, String current) {
+        return normalizeOperator(stored).equals(normalizeOperator(current));
+    }
+
+    private String normalizeOperator(String operatorId) {
+        if (operatorId == null || operatorId.isBlank()) {
+            return "anonymous";
+        }
+        return operatorId.trim();
+    }
+
+    public interface ChatStreamSink {
+        void onSession(String sessionId) throws Exception;
+
+        void onNodeReply(AgentChatNodeReply reply) throws Exception;
+
+        void onDelta(String delta) throws Exception;
+
+        void onComplete(AgentChatResponse response) throws Exception;
+    }
+
+    private static final class Turn {
+        private String operator;
+        private String sessionId;
+        private String message;
+        private String selectedAgentId;
+        private String agentAnswer;
+        private AgentChatNodeReply nodeReply;
+        private String finalAnswer;
     }
 
 }

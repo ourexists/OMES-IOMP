@@ -74,7 +74,7 @@
 
 移动端是 [uni-app x](omes-iomp-app/README.md)，面向小程序和 Android。默认底部为设备、场景、消息和我的，可查看设备详情、采集值、运行状态、场景组态和 GIS。巡检任务页已实现，默认 Tab 未挂出巡检入口。
 
-[AI 服务](omes-iomp-ai/README.md) 独立部署，默认端口 `10011`。编排链 `equipment-orchestrator-flow` 先路由，再进入设备、数据、告警、调度四个代理，最后汇总。巡检知识库提供重建索引、入库和问答，默认向量库为 Qdrant，集合名 `omes_inspection_kb`。模型供应商支持 OpenAI、DeepSeek、通义、以及需自行配置兼容端点的 Anthropic 和 Gemini。管理端没有单独的知识库页面。
+[AI 服务](omes-iomp-ai/README.md) 独立部署，默认端口 `10011`。编排链 `equipment-orchestrator-flow` 先路由，再进入设备、数据、告警、调度四个代理，最后汇总。巡检知识库提供重建索引、入库和问答，默认向量库为 Qdrant，集合名 `omes_inspection_kb`。模型供应商支持 OpenAI、DeepSeek、通义、以及需自行配置兼容端点的 Anthropic 和 Gemini。浏览器经 SAS 访问 `/inspection/ai/**`，由网关转到 AI 服务（`OMES_AI_URL`，默认 `http://127.0.0.1:10011`）。管理端菜单为「AI对话」和「AI知识库」。
 
 ## 进程与端口
 
@@ -87,7 +87,7 @@
 | `omes-iomp-ai` | `com.ourexists.omes.App` | 10011 | 使用代理编排或知识库时 |
 | Flink Web UI（Compose 映射） | — | 10018 | 集群模式查看作业 |
 
-SAS 校验令牌后把业务 API 转发到 Admin，不托管前端静态页。令牌存在 Redis。Admin 信任网关带入的身份，两边的 `OMES_INTERNAL_SERVICE_KEY` 保持一致。登录使用验证码滑块，客户端为 `mes`。
+SAS 校验令牌后把业务 API 转发到 Admin，把 `/inspection/ai/**` 转发到 AI 服务，不托管前端静态页。令牌存在 Redis。Admin 信任网关带入的身份，两边的 `OMES_INTERNAL_SERVICE_KEY` 保持一致。登录使用验证码滑块，客户端为 `mes`。
 
 `omes-iomp-runner-control` 仍在反应器里，消息消费未装配。控制写入走 Admin 的协议管理器，默认部署不必启动该进程。
 

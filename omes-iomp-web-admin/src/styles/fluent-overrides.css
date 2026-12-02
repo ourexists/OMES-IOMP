@@ -256,7 +256,7 @@ html.theme-fluent .overview-page .overview-panel {
   box-shadow: var(--omes-fluent-surface-shadow);
 }
 
-html.theme-fluent .overview-page .overview-kpi-item.overview-panel:hover {
+html.theme-fluent .overview-page .overview-card.overview-panel:hover {
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
 }
 

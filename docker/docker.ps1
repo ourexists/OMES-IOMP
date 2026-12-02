@@ -85,7 +85,8 @@ switch ($Command) {
             Invoke-Compose --profile app up -d
         }
         Invoke-Compose ps
-        Write-Host "Web :8080 | SAS :9400 | Admin :10010 | RabbitMQ mgmt :15672"
+        Write-Host "Web :8080 | SAS :9400 | Admin :10010 | RabbitMQ mgmt :15672 | Model Runner :12434"
+        Write-Host "Models: .\docker\pull-models.ps1"
     }
     "down" {
         Invoke-Compose --profile app down

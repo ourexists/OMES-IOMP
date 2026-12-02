@@ -12,7 +12,7 @@ public class AgentChatConfigResponse {
     private int maxHistory;
 
     /**
-     * LangChain4j 滑动窗口记忆条数（短期上下文）。
+     * 滑动窗口记忆条数（短期上下文）。
      */
     private int memoryWindowMessages;
 

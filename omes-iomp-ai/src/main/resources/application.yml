@@ -3,15 +3,11 @@ server:
   servlet:
     context-path: /
 spring:
-  thymeleaf:
-    cache: false
   mvc:
     static-path-pattern: static/**
   application:
     name: OMES-AI
   config:
-    import:
-      - optional:file:config/era-token.yml
     location: classpath:/,file:config/
   profiles:
     include: db-postgres
@@ -36,61 +32,28 @@ spring:
           max-idle: ${REDIS_POOL_MAX_IDLE:20}
           min-idle: ${REDIS_POOL_MIN_IDLE:5}
           max-wait: ${REDIS_POOL_MAX_WAIT:2s}
-era:
-  authorization:
-    server:
-      enabled: false
-  permission:
-    ignore:
-      auth_check:
-        - /expose/**
-        - /files/**
-        - /bridge/resolve
-      api_check:
-        - /expose/**
-        - /files/**
-        - /bridge/resolve
-  token:
-    store-type: Redis
-    # jwt-publicKey 见 config/era-token.yml（资源服务校验 JWT）
-
-ai:
-  llm:
-    default-provider: ${AI_DEFAULT_PROVIDER:openai}
+  ai:
     openai:
-      api-key: ${OPENAI_API_KEY:}
-      base-url: ${OPENAI_BASE_URL:https://api.openai.com}
-      default-model: ${OPENAI_CHAT_MODEL:gpt-4o-mini}
-      embedding-model: ${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}
-    deepseek:
-      api-key: ${DEEPSEEK_API_KEY:}
-      base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
-      default-model: ${DEEPSEEK_CHAT_MODEL:deepseek-chat}
-    qwen:
-      api-key: ${QWEN_API_KEY:}
-      base-url: ${QWEN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
-      default-model: ${QWEN_CHAT_MODEL:qwen-plus}
-    anthropic:
-      api-key: ${ANTHROPIC_API_KEY:}
-      base-url: ${ANTHROPIC_BASE_URL:}
-      default-model: ${ANTHROPIC_CHAT_MODEL:claude-3-5-sonnet}
-    gemini:
-      api-key: ${GEMINI_API_KEY:}
-      base-url: ${GEMINI_BASE_URL:}
-      default-model: ${GEMINI_CHAT_MODEL:gemini-1.5-pro}
+      api-key: ${DMR_API_KEY:docker}
+      base-url: ${DMR_BASE_URL:http://127.0.0.1:12434/engines/v1}
+      chat:
+        model: ${DMR_CHAT_MODEL:ai/qwen3}
+      embedding:
+        model: ${DMR_EMBED_MODEL:ai/granite-embedding-multilingual}
+ai:
+  gateway:
+    internal-service-key: ${OMES_INTERNAL_SERVICE_KEY:d41ab5d5775f90e753d2cba0b3099e6523c285864e64a2ac6c46cbdcdb216091}
 agent:
   vector-provider: ${AGENT_VECTOR_PROVIDER:qdrant}
   qdrant:
     host: ${QDRANT_HOST:localhost}
-    port: ${QDRANT_PORT:6334}
+    port: ${QDRANT_PORT:6333}
     collection-name: ${QDRANT_COLLECTION:omes_inspection_kb}
     api-key: ${QDRANT_API_KEY:}
     use-tls: ${QDRANT_USE_TLS:false}
   top-k: 5
   tool-call-uri: ${AI_PORTAL_BASE_URL:http://127.0.0.1:10010}
-  agent-proxy-enabled: ${AI_AGENT_PORTAL_PROXY_ENABLED:true}
   multi-agent:
-    runtime-config-path: ${AI_AGENT_CHAIN_CONFIG_PATH:config/ai-agent-chain.json}
     max-history: 20
     max-message-length: 2000
   session:

@@ -1,7 +1,7 @@
 import type { Component } from 'vue'
 import type { RouteRecordRaw } from 'vue-router'
 import type { PermissionNode } from '@/types/permission'
-import { normalizeRoutePath } from '@/utils/permission'
+import { normalizeRoutePath, resolvePermissionViewPath } from '@/utils/permission'
 
 export interface ViewRouteMeta {
   title?: string
@@ -61,6 +61,8 @@ const VIEW_COMPONENTS: Record<string, ViewLoader> = {
   '/view/task_tables': () => import('@/views/system/task/index.vue'),
   '/view/system_config': () => import('@/views/system/config/index.vue'),
   '/view/im_desk': () => import('@/views/im/desk/index.vue'),
+  '/view/ai_chat': () => import('@/views/ai/chat/index.vue'),
+  '/view/ai_knowledge': () => import('@/views/ai/knowledge/index.vue'),
   '/view/local_file': () => import('@/views/system/file/index.vue'),
   '/view/local_file_tables': () => import('@/views/system/file/index.vue'),
   '/view/material_tables': () => import('@/views/material/index.vue'),
@@ -92,7 +94,7 @@ export const VIEW_PATH_GROUPS: Record<string, string[]> = {}
 
 /** 将权限菜单 URL 解析为 view-map 中的标准路径 */
 export function resolveMenuViewPath(url: string): string | null {
-  const normalized = normalizeRoutePath(url)
+  const normalized = resolvePermissionViewPath(url)
   if (resolveViewComponent(normalized)) {
     return normalized
   }

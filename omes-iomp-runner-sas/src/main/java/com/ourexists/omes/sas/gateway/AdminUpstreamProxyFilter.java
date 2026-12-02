@@ -78,8 +78,9 @@ public class AdminUpstreamProxyFilter extends OncePerRequestFilter {
     }
 
     private void proxy(HttpServletRequest request, HttpServletResponse response) throws IOException {
-        String adminBase = properties.getAdminUrl().replaceAll("/+$", "");
-        String targetUri = adminBase + request.getRequestURI();
+        String upstreamBase = (isAiPath(request) ? properties.getAiUrl() : properties.getAdminUrl())
+                .replaceAll("/+$", "");
+        String targetUri = upstreamBase + request.getRequestURI();
         if (StringUtils.hasText(request.getQueryString())) {
             targetUri = targetUri + "?" + request.getQueryString();
         }
@@ -119,6 +120,11 @@ public class AdminUpstreamProxyFilter extends OncePerRequestFilter {
         try (InputStream in = upstream.body(); OutputStream out = response.getOutputStream()) {
             in.transferTo(out);
         }
+    }
+
+    private static boolean isAiPath(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        return path != null && (path.equals("/inspection/ai") || path.startsWith("/inspection/ai/"));
     }
 
     private static HttpRequest.BodyPublisher bodyPublisher(HttpServletRequest request) throws IOException {

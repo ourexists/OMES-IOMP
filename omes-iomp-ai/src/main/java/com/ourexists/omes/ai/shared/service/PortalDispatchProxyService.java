@@ -1,17 +1,9 @@
 package com.ourexists.omes.ai.shared.service;
 
-import com.ourexists.era.framework.core.exceptions.BusinessException;
-import com.ourexists.omes.ai.config.AgentProperties;
-import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
+import com.ourexists.omes.ai.web.BusinessException;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.util.ArrayList;
-import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,12 +11,10 @@ import java.util.Map;
 @Service
 public class PortalDispatchProxyService {
 
-    private final RestTemplate restTemplate;
-    private final AgentProperties properties;
+    private final PortalHttpClient portalHttpClient;
 
-    public PortalDispatchProxyService(RestTemplate restTemplate, AgentProperties properties) {
-        this.restTemplate = restTemplate;
-        this.properties = properties;
+    public PortalDispatchProxyService(PortalHttpClient portalHttpClient) {
+        this.portalHttpClient = portalHttpClient;
     }
 
     public String summarizeDispatch(String queryText, Map<String, Object> filters) {
@@ -64,10 +54,7 @@ public class PortalDispatchProxyService {
     }
 
     private List<?> callList(String path, Map<String, Object> payload) {
-        String url = trimEndSlash(properties.getPortalBaseUrl()) + path;
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(payload, buildForwardHeaders());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> response = restTemplate.postForObject(url, entity, Map.class);
+        Map<String, Object> response = portalHttpClient.post(path, payload);
         if (response == null) {
             return List.of();
         }
@@ -80,46 +67,6 @@ public class PortalDispatchProxyService {
             return List.of();
         }
         return new ArrayList<>(list);
-    }
-
-    private HttpHeaders buildForwardHeaders() {
-        HttpHeaders headers = new HttpHeaders();
-        ServletRequestAttributes attrs = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
-        if (attrs == null) {
-            return headers;
-        }
-        HttpServletRequest request = attrs.getRequest();
-        copyHeaderIfPresent(request, headers, "Authorization");
-        copyHeaderIfPresent(request, headers, "x-era-platform");
-        copyHeaderIfPresent(request, headers, "x-route-tenant");
-        copyHeaderIfPresent(request, headers, "token");
-        copyHeaderIfPresent(request, headers, "x-token");
-        copyHeaderIfPresent(request, headers, "x-access-token");
-        copyHeaderIfPresent(request, headers, "access-token");
-        copyHeaderIfPresent(request, headers, "era-token");
-        copyHeaderIfPresent(request, headers, "x-era-token");
-        copyXHeaders(request, headers);
-        return headers;
-    }
-
-    private void copyHeaderIfPresent(HttpServletRequest request, HttpHeaders headers, String name) {
-        String value = request.getHeader(name);
-        if (value != null && !value.trim().isEmpty()) {
-            headers.add(name, value);
-        }
-    }
-
-    private void copyXHeaders(HttpServletRequest request, HttpHeaders headers) {
-        Enumeration<String> names = request.getHeaderNames();
-        if (names == null) {
-            return;
-        }
-        while (names.hasMoreElements()) {
-            String name = names.nextElement();
-            if (name != null && name.toLowerCase().startsWith("x-") && !headers.containsKey(name)) {
-                copyHeaderIfPresent(request, headers, name);
-            }
-        }
     }
 
     private String normalizeKeyword(String queryText) {
@@ -141,8 +88,7 @@ public class PortalDispatchProxyService {
         if (value == null) {
             return "";
         }
-        String text = String.valueOf(value).trim();
-        return text;
+        return String.valueOf(value).trim();
     }
 
     private int asInt(Map<String, Object> filters, String key, int defaultValue) {
@@ -177,15 +123,5 @@ public class PortalDispatchProxyService {
             }
         }
         return "";
-    }
-
-    private String trimEndSlash(String value) {
-        if (value == null || value.isEmpty()) {
-            return "";
-        }
-        if (value.endsWith("/")) {
-            return value.substring(0, value.length() - 1);
-        }
-        return value;
     }
 }

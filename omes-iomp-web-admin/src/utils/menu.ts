@@ -38,7 +38,7 @@ import {
 } from '@ant-design/icons-vue'
 import type { PermissionNode } from '@/types/permission'
 import { resolvePermissionLabel } from '@/utils/i18n-helper'
-import { filterMenuTree, normalizeRoutePath } from '@/utils/permission'
+import { filterMenuTree, resolvePermissionViewPath } from '@/utils/permission'
 
 /** 权限表 icon 字段：Ant Design 图标组件名 */
 const ICON_BY_NAME: Record<string, Component> = {
@@ -135,7 +135,7 @@ export function buildSidebarMenus(nodes: PermissionNode[] = []): SidebarMenuItem
 }
 
 function toSidebarMenuItem(node: PermissionNode, index: number): SidebarMenuItem {
-  const routePath = node.url ? normalizeRoutePath(node.url) : node.code || node.id
+  const routePath = node.url ? resolvePermissionViewPath(node.url) : node.code || node.id
   const label = resolvePermissionLabel(node)
   const item: SidebarMenuItem = {
     key: routePath,
@@ -156,9 +156,9 @@ export function findMenuOpenKeys(path: string, nodes: PermissionNode[] = []): st
 
   const walk = (list: PermissionNode[], parents: string[]) => {
     for (const node of list) {
-      const currentKey = node.url ? normalizeRoutePath(node.url) : node.code || node.id
+      const currentKey = node.url ? resolvePermissionViewPath(node.url) : node.code || node.id
       const nextParents = [...parents, currentKey]
-      if (node.url && normalizeRoutePath(node.url) === path) {
+      if (node.url && resolvePermissionViewPath(node.url) === path) {
         keys.push(...parents)
         return true
       }

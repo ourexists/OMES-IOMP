@@ -24,20 +24,11 @@ public class AgentProperties {
      */
     private String toolCallUri = "http://127.0.0.1:10010";
 
-    /**
-     * 是否启用 agent 工具经由 portal 的 REST 代理调用。
-     */
-    private boolean agentProxyEnabled = false;
-
     private MultiAgent multiAgent = new MultiAgent();
     private Session session = new Session();
 
     public String getPortalBaseUrl() {
         return toolCallUri;
-    }
-
-    public boolean isAgentPortalProxyEnabled() {
-        return agentProxyEnabled;
     }
 
     @Getter
@@ -64,7 +55,7 @@ public class AgentProperties {
     @Setter
     public static class Session {
         /**
-         * Redis 中会话消息列表与 LangChain4j 滑动窗口记忆的 TTL（分钟）。
+         * Redis 中会话消息列表的 TTL（分钟）。
          */
         private int shortTermTtlMinutes = 120;
     }
@@ -73,7 +64,7 @@ public class AgentProperties {
     @Setter
     public static class Qdrant {
         private String host = "localhost";
-        private int port = 6334;
+        private int port = 6333;
         private String collectionName = "omes_inspection_kb";
         private String apiKey = "";
         private boolean useTls = false;

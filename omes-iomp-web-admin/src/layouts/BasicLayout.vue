@@ -204,7 +204,7 @@ const currentThemeLabel = computed(() =>
         </router-view>
       </a-layout-content>
     </a-layout>
-    <ServiceChatWidget v-if="route.path !== '/view/im_desk'" />
+    <ServiceChatWidget v-if="route.path !== '/view/im_desk' && route.path !== '/view/ai_chat'" />
   </a-layout>
 </template>
 

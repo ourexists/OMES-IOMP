@@ -1,5 +1,5 @@
 # WuKongIM for OMES customer chat. HTTP API only; TCP and WebSocket stay inside the container.
-name: omes-wukongim
+name: omes
 
 services:
   wukongim:

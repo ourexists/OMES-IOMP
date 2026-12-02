@@ -1,17 +1,14 @@
 package com.ourexists.omes.ai.knowledge.service;
 
-import com.ourexists.omes.ai.config.AiLlmProviderProperties;
 import com.ourexists.omes.ai.config.AgentProperties;
-import dev.langchain4j.data.embedding.Embedding;
-import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
+import org.springframework.ai.embedding.EmbeddingModel;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpEntity;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -26,33 +23,19 @@ import java.util.concurrent.ConcurrentHashMap;
 public class InspectionKnowledgeService {
 
     private final AgentProperties properties;
-    private final OpenAiEmbeddingModel embeddingModel;
-    private final RestTemplate restTemplate;
+    private final EmbeddingModel embeddingModel;
+    private final RestClient restClient;
     private final List<String> localKnowledge = Collections.synchronizedList(new ArrayList<>());
     private final Map<String, float[]> localVectors = new ConcurrentHashMap<>();
     private final Map<String, String> localTextById = new ConcurrentHashMap<>();
     private volatile String activeBatchId = UUID.randomUUID().toString();
 
     public InspectionKnowledgeService(AgentProperties properties,
-                                      AiLlmProviderProperties providerProperties,
-                                      RestTemplate restTemplate,
-                                      @Value("${ai.llm.openai.embedding-model:text-embedding-3-small}") String embeddingModelName) {
+                                      EmbeddingModel embeddingModel,
+                                      RestClient restClient) {
         this.properties = properties;
-        this.restTemplate = restTemplate;
-        AiLlmProviderProperties.ProviderConfig openai = providerProperties.getOpenai();
-        if (openai == null || !StringUtils.hasText(openai.getApiKey())) {
-            this.embeddingModel = null;
-            return;
-        }
-        String baseUrl = StringUtils.hasText(openai.getBaseUrl()) ? openai.getBaseUrl().trim() : "https://api.openai.com";
-        String model = StringUtils.hasText(openai.getEmbeddingModel())
-                ? openai.getEmbeddingModel().trim()
-                : (StringUtils.hasText(embeddingModelName) ? embeddingModelName.trim() : "text-embedding-3-small");
-        this.embeddingModel = OpenAiEmbeddingModel.builder()
-                .apiKey(openai.getApiKey().trim())
-                .baseUrl(baseUrl)
-                .modelName(model)
-                .build();
+        this.embeddingModel = embeddingModel;
+        this.restClient = restClient;
     }
 
     public void replaceKnowledge(List<String> docs) {
@@ -60,10 +43,10 @@ public class InspectionKnowledgeService {
         localVectors.clear();
         localTextById.clear();
         activeBatchId = UUID.randomUUID().toString();
-        if (docs == null || docs.isEmpty()) {
-            return;
+        if (docs != null && !docs.isEmpty()) {
+            addKnowledge(docs);
         }
-        addKnowledge(docs);
+        deleteStaleQdrantPoints();
     }
 
     public int addKnowledge(List<String> docs) {
@@ -93,15 +76,15 @@ public class InspectionKnowledgeService {
             return Collections.emptyList();
         }
         int actualTopK = Math.max(1, topK);
-        if (localKnowledge.isEmpty()) {
-            return Collections.emptyList();
-        }
         float[] queryVector = embedOrNull(question);
         if (isQdrantEnabled() && queryVector != null) {
             List<String> qdrantMatches = searchFromQdrant(queryVector, actualTopK);
             if (!qdrantMatches.isEmpty()) {
                 return qdrantMatches;
             }
+        }
+        if (localKnowledge.isEmpty()) {
+            return Collections.emptyList();
         }
         if (queryVector == null) {
             return topLocalTexts(actualTopK);
@@ -134,10 +117,10 @@ public class InspectionKnowledgeService {
 
     public String getProviderSummary() {
         if (isQdrantEnabled() && embeddingModel != null) {
-            return "qdrant (langchain4j-embedding + qdrant-http)";
+            return "qdrant (spring-ai-embedding + qdrant-http)";
         }
         if (embeddingModel != null) {
-            return "in-memory (langchain4j-embedding)";
+            return "in-memory (spring-ai-embedding)";
         }
         return "in-memory-fallback";
     }
@@ -147,8 +130,8 @@ public class InspectionKnowledgeService {
             return null;
         }
         try {
-            Embedding embedding = embeddingModel.embed(text).content();
-            return embedding == null ? null : embedding.vector();
+            float[] vector = embeddingModel.embed(text);
+            return vector == null || vector.length == 0 ? null : vector;
         } catch (Exception ex) {
             log.warn("Embedding failed, fallback to plain retrieval: {}", ex.getMessage());
             return null;
@@ -176,26 +159,64 @@ public class InspectionKnowledgeService {
         Map<String, Object> body = new HashMap<>();
         body.put("points", List.of(point));
         try {
-            restTemplate.put(url, new HttpEntity<>(body, qdrantHeaders(cfg)));
+            putJson(url, body, qdrantHeaders(cfg));
         } catch (Exception ex) {
             log.warn("Qdrant upsert failed, fallback local search only: {}", ex.getMessage());
         }
     }
 
-    private List<String> searchFromQdrant(float[] queryVector, int limit) {
+    private void deleteStaleQdrantPoints() {
+        AgentProperties.Qdrant cfg = properties.getQdrant();
+        if (!isQdrantEnabled() || cfg == null || !StringUtils.hasText(cfg.getHost()) || !StringUtils.hasText(cfg.getCollectionName())) {
+            return;
+        }
+        String url = qdrantBaseUrl(cfg) + "/collections/" + cfg.getCollectionName() + "/points/delete";
+        try {
+            postJson(url, qdrantDeleteBody(), qdrantHeaders(cfg));
+        } catch (Exception ex) {
+            log.warn("Qdrant delete stale points failed, keep memory search: {}", ex.getMessage());
+        }
+    }
+
+    Map<String, Object> qdrantSearchBody(float[] queryVector, int limit) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("vector", queryVector);
+        body.put("limit", limit);
+        body.put("with_payload", true);
+        body.put("filter", batchFilter("must", activeBatchId));
+        return body;
+    }
+
+    Map<String, Object> qdrantDeleteBody() {
+        Map<String, Object> body = new HashMap<>();
+        body.put("filter", batchFilter("must_not", activeBatchId));
+        return body;
+    }
+
+    String currentBatchId() {
+        return activeBatchId;
+    }
+
+    private Map<String, Object> batchFilter(String clause, String batchId) {
+        Map<String, Object> match = new HashMap<>();
+        match.put("value", batchId);
+        Map<String, Object> condition = new HashMap<>();
+        condition.put("key", "batchId");
+        condition.put("match", match);
+        Map<String, Object> filter = new HashMap<>();
+        filter.put(clause, List.of(condition));
+        return filter;
+    }
+
+    List<String> searchFromQdrant(float[] queryVector, int limit) {
         AgentProperties.Qdrant cfg = properties.getQdrant();
         if (cfg == null || !StringUtils.hasText(cfg.getHost()) || !StringUtils.hasText(cfg.getCollectionName())) {
             return Collections.emptyList();
         }
         String url = qdrantBaseUrl(cfg) + "/collections/" + cfg.getCollectionName() + "/points/search";
-        Map<String, Object> body = new HashMap<>();
-        body.put("vector", queryVector);
-        body.put("limit", limit);
-        body.put("with_payload", true);
-        body.put("filter", qdrantBatchFilter(activeBatchId));
+        Map<String, Object> body = qdrantSearchBody(queryVector, limit);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> response = restTemplate.postForObject(url, new HttpEntity<>(body, qdrantHeaders(cfg)), Map.class);
+            Map<String, Object> response = postJson(url, body, qdrantHeaders(cfg));
             if (response == null) {
                 return Collections.emptyList();
             }
@@ -232,10 +253,29 @@ public class InspectionKnowledgeService {
         Map<String, Object> body = new HashMap<>();
         body.put("vectors", vectors);
         try {
-            restTemplate.put(url, new HttpEntity<>(body, qdrantHeaders(cfg)));
+            putJson(url, body, qdrantHeaders(cfg));
         } catch (Exception ex) {
             log.debug("Qdrant ensure collection skipped: {}", ex.getMessage());
         }
+    }
+
+    private void putJson(String url, Object body, HttpHeaders headers) {
+        restClient.put()
+                .uri(url)
+                .headers(httpHeaders -> httpHeaders.addAll(headers))
+                .body(body)
+                .retrieve()
+                .toBodilessEntity();
+    }
+
+    private Map<String, Object> postJson(String url, Object body, HttpHeaders headers) {
+        return restClient.post()
+                .uri(url)
+                .headers(httpHeaders -> httpHeaders.addAll(headers))
+                .body(body)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {
+                });
     }
 
     private HttpHeaders qdrantHeaders(AgentProperties.Qdrant cfg) {
@@ -250,17 +290,6 @@ public class InspectionKnowledgeService {
     private String qdrantBaseUrl(AgentProperties.Qdrant cfg) {
         String protocol = cfg.isUseTls() ? "https" : "http";
         return protocol + "://" + cfg.getHost().trim() + ":" + cfg.getPort();
-    }
-
-    private Map<String, Object> qdrantBatchFilter(String batchId) {
-        Map<String, Object> match = new HashMap<>();
-        match.put("value", batchId);
-        Map<String, Object> condition = new HashMap<>();
-        condition.put("key", "batchId");
-        condition.put("match", match);
-        Map<String, Object> filter = new HashMap<>();
-        filter.put("must", List.of(condition));
-        return filter;
     }
 
     private List<String> topLocalTexts(int limit) {

@@ -1,22 +1,18 @@
 package com.ourexists.omes;
 
+import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.PropertySource;
-import org.springframework.http.converter.StringHttpMessageConverter;
-import org.springframework.scheduling.annotation.EnableAsync;
-import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.awt.*;
 import java.net.HttpURLConnection;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 
-@EnableScheduling
 @SpringBootApplication
-@EnableAsync
+@MapperScan("com.ourexists.omes.ai.agent.chat.mapper")
 @PropertySource(value = {"file:config/config.properties"})
 public class App {
 
@@ -57,9 +53,7 @@ public class App {
     }
 
     @Bean
-    public RestTemplate restTemplate() {
-        RestTemplate restTemplate = new RestTemplate();
-        restTemplate.getMessageConverters().set(1, new StringHttpMessageConverter(StandardCharsets.UTF_8));
-        return restTemplate;
+    public RestClient restClient() {
+        return RestClient.builder().build();
     }
 }

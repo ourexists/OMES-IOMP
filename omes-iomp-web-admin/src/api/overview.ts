@@ -35,12 +35,17 @@ export function fetchEquipRealtimeCount(workshopCode?: string | null) {
   return post<EquipCountResult>('/equip/countRealtime', buildEquipScope(workshopCode))
 }
 
-export function fetchEquipOnlineTrend(workshopCode: string | null | undefined, startDate: string, endDate: string) {
+export function fetchEquipOnlineTrend(
+  workshopCode: string | null | undefined,
+  startDate: string,
+  endDate: string,
+  byDay = true,
+) {
   return post<EquipTrendPoint[]>('/equipStateSnapshot/countNumByTime', {
     startDate,
     endDate,
     onlineState: 1,
-    countType: 1,
+    ...(byDay ? { countType: 1 } : {}),
     ...buildEquipScope(workshopCode),
   })
 }

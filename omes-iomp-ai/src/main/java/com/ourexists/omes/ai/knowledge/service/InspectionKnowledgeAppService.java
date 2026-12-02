@@ -2,14 +2,16 @@ package com.ourexists.omes.ai.knowledge.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.ourexists.era.framework.core.exceptions.BusinessException;
+import com.ourexists.omes.ai.web.BusinessException;
 import com.ourexists.omes.ai.config.AgentProperties;
 import com.ourexists.omes.ai.knowledge.model.InspectionReportRequest;
 import com.ourexists.omes.ai.knowledge.model.KnowledgeIngestRequest;
 import com.ourexists.omes.ai.knowledge.model.InspectRecordDto;
 import com.ourexists.omes.ai.knowledge.model.InspectRecordItemDto;
 import com.ourexists.omes.ai.shared.service.InspectionRecordQueryService;
-import com.ourexists.omes.ai.shared.service.MultiProviderLlmService;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -25,17 +27,17 @@ public class InspectionKnowledgeAppService {
     private final AgentProperties properties;
     private final InspectionRecordQueryService recordQueryService;
     private final InspectionKnowledgeService knowledgeStoreService;
-    private final MultiProviderLlmService llmService;
+    private final ChatModel chatModel;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public InspectionKnowledgeAppService(AgentProperties properties,
                                          InspectionRecordQueryService recordQueryService,
                                          InspectionKnowledgeService knowledgeStoreService,
-                                         MultiProviderLlmService llmService) {
+                                         ChatModel chatModel) {
         this.properties = properties;
         this.recordQueryService = recordQueryService;
         this.knowledgeStoreService = knowledgeStoreService;
-        this.llmService = llmService;
+        this.chatModel = chatModel;
     }
 
     public int rebuildKnowledgeBase(Integer limit) {
@@ -64,7 +66,16 @@ public class InspectionKnowledgeAppService {
         String contextText = String.join("\n---\n", contexts);
         String prompt = "你是制造业运维专家。结合以下巡检案例知识回答问题，要求步骤清晰、可执行。\n\n问题："
                 + question + "\n\n知识上下文：\n" + contextText;
-        return llmService.ask(prompt);
+        try {
+            ChatResponse response = chatModel.call(new Prompt(prompt));
+            if (response == null || response.getResult() == null || response.getResult().getOutput() == null) {
+                return "";
+            }
+            String text = response.getResult().getOutput().getText();
+            return text == null ? "" : text;
+        } catch (Exception ex) {
+            return "【LLM调用失败，返回规则摘要】\n" + prompt;
+        }
     }
 
     public List<String> searchKnowledge(String question, Integer topK) {

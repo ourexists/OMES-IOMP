@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit;
 public class AgentSessionStore {
 
     private static final String REDIS_SESSION_MESSAGES_KEY_PREFIX = ":agent:session:messages:";
-    private static final String REDIS_SESSIONS_KEY = ":agent:sessions";
+    private static final String REDIS_SESSIONS_KEY_PREFIX = ":agent:sessions:";
 
     private final AgentChatSessionMapper sessionMapper;
     private final AgentChatMessageMapper messageMapper;
@@ -60,7 +60,7 @@ public class AgentSessionStore {
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
         sessionMapper.insert(entity);
-        refreshSessionsCache();
+        refreshSessionsCache(operatorId);
         return sessionId;
     }
 
@@ -79,16 +79,17 @@ public class AgentSessionStore {
                 .set(AgentChatSessionEntity::getUpdatedAt, now);
         sessionMapper.update(null, updateWrapper);
         cacheMessage(sessionId, buildMessage(messageId, sessionId, role, content, now));
-        refreshSessionsCache();
+        refreshSessionsCache(operatorOf(sessionId));
     }
 
-    public List<AgentSessionDto> listSessions() {
-        List<AgentSessionDto> cached = readCachedSessions();
+    public List<AgentSessionDto> listSessions(String operatorId) {
+        String operator = normalizeOperator(operatorId);
+        List<AgentSessionDto> cached = readCachedSessions(operator);
         if (!cached.isEmpty()) {
             return cached;
         }
-        List<AgentSessionDto> dbSessions = querySessionsFromDb();
-        refreshSessionsCache(dbSessions);
+        List<AgentSessionDto> dbSessions = querySessionsFromDb(operator);
+        refreshSessionsCache(operator, dbSessions);
         return dbSessions;
     }
 
@@ -129,18 +130,21 @@ public class AgentSessionStore {
                 .set(AgentChatSessionEntity::getUpdatedAt, new Date());
         int rows = sessionMapper.update(null, wrapper);
         if (rows > 0) {
-            refreshSessionsCache();
+            refreshSessionsCache(operatorOf(sessionId));
         }
         return rows > 0;
     }
 
     public boolean deleteSession(String sessionId) {
+        String operatorId = operatorOf(sessionId);
         LambdaQueryWrapper<AgentChatMessageEntity> messageQuery = new LambdaQueryWrapper<>();
         messageQuery.eq(AgentChatMessageEntity::getSessionId, sessionId);
         messageMapper.delete(messageQuery);
         int rows = sessionMapper.deleteById(sessionId);
         clearMessageCache(sessionId);
-        refreshSessionsCache();
+        if (operatorId != null) {
+            refreshSessionsCache(operatorId);
+        }
         return rows > 0;
     }
 
@@ -232,21 +236,23 @@ public class AgentSessionStore {
         return REDIS_SESSION_MESSAGES_KEY_PREFIX + sessionId;
     }
 
-    private List<AgentSessionDto> querySessionsFromDb() {
+    private List<AgentSessionDto> querySessionsFromDb(String operatorId) {
         LambdaQueryWrapper<AgentChatSessionEntity> wrapper = new LambdaQueryWrapper<>();
-        wrapper.orderByDesc(AgentChatSessionEntity::getUpdatedAt);
+        wrapper.eq(AgentChatSessionEntity::getOperatorId, normalizeOperator(operatorId))
+                .orderByDesc(AgentChatSessionEntity::getUpdatedAt);
         return toSessionDtos(sessionMapper.selectList(wrapper));
     }
 
-    private List<AgentSessionDto> readCachedSessions() {
+    private List<AgentSessionDto> readCachedSessions(String operatorId) {
         if (redisTemplate == null) {
             return List.of();
         }
-        Long size = redisTemplate.opsForList().size(REDIS_SESSIONS_KEY);
+        String key = sessionsKey(operatorId);
+        Long size = redisTemplate.opsForList().size(key);
         if (size == null || size <= 0) {
             return List.of();
         }
-        List<String> raw = redisTemplate.opsForList().range(REDIS_SESSIONS_KEY, 0, -1);
+        List<String> raw = redisTemplate.opsForList().range(key, 0, -1);
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
@@ -264,27 +270,44 @@ public class AgentSessionStore {
         return sessions;
     }
 
-    private void refreshSessionsCache() {
-        List<AgentSessionDto> sessions = querySessionsFromDb();
-        refreshSessionsCache(sessions);
+    private void refreshSessionsCache(String operatorId) {
+        String operator = normalizeOperator(operatorId);
+        refreshSessionsCache(operator, querySessionsFromDb(operator));
     }
 
-    private void refreshSessionsCache(List<AgentSessionDto> sessions) {
+    private void refreshSessionsCache(String operatorId, List<AgentSessionDto> sessions) {
         if (redisTemplate == null) {
             return;
         }
-        redisTemplate.delete(REDIS_SESSIONS_KEY);
+        String key = sessionsKey(operatorId);
+        redisTemplate.delete(key);
         if (sessions == null || sessions.isEmpty()) {
             return;
         }
         for (AgentSessionDto session : sessions) {
             try {
-                redisTemplate.opsForList().rightPush(REDIS_SESSIONS_KEY, objectMapper.writeValueAsString(session));
+                redisTemplate.opsForList().rightPush(key, objectMapper.writeValueAsString(session));
             } catch (JsonProcessingException ignored) {
                 // Skip malformed entry.
             }
         }
-        redisTemplate.expire(REDIS_SESSIONS_KEY, redisTtlMinutes, TimeUnit.MINUTES);
+        redisTemplate.expire(key, redisTtlMinutes, TimeUnit.MINUTES);
+    }
+
+    private String operatorOf(String sessionId) {
+        AgentSessionDto session = getSession(sessionId);
+        return session == null ? null : session.getOperatorId();
+    }
+
+    private String sessionsKey(String operatorId) {
+        return REDIS_SESSIONS_KEY_PREFIX + normalizeOperator(operatorId);
+    }
+
+    private String normalizeOperator(String operatorId) {
+        if (operatorId == null || operatorId.isBlank()) {
+            return "anonymous";
+        }
+        return operatorId.trim();
     }
 
     private void clearMessageCache(String sessionId) {
