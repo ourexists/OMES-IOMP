@@ -5,7 +5,7 @@ from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_TSV = ROOT.parent / "omes-iomp-ai" / "src" / "main" / "resources" / "portal-apis.tsv"
+DEFAULT_TSV = ROOT / "portal-apis.tsv"
 SHARED_DB = ROOT.parent / "config" / "config.properties"
 
 

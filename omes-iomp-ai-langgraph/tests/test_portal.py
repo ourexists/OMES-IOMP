@@ -11,10 +11,10 @@ from app.portal import (
     tool_name,
 )
 
-TSV = Path(__file__).resolve().parents[2] / "omes-iomp-ai" / "src" / "main" / "resources" / "portal-apis.tsv"
+TSV = Path(__file__).resolve().parents[1] / "portal-apis.tsv"
 
 
-def test_catalog_matches_java_routing():
+def test_catalog_routes():
     endpoints = load_catalog(TSV)
     assert endpoints
     names = [item.tool_name for item in endpoints]

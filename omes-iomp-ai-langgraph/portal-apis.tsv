@@ -1,0 +1,222 @@
+GET	/BOM/selectById	通过id查询所有	query id
+GET	/BOM/type	类型	
+GET	/BOMC/treeClassify	分类树	
+GET	/devg/equips	查询能力绑定设备	query dgId
+GET	/device/selectByDgIdAndStatus	按设备能力查询可投料设备	query dgId
+GET	/equip/alarmLevels	报警等级枚举	
+GET	/equip/equipType	设备所属产品（编号->名称，供下拉筛选）	
+GET	/equip/queryEquipConfig	查询设备配置	query equipId
+GET	/equip/queryEquipConfigBySn	查询设备配置	query equipSn
+GET	/equip/selectById	通过id查询	query id
+GET	/equip/selectRealtimeById	通过id查询	query id
+GET	/equipHealth/computeByTemplate	对关联该模板的所有设备进行健康评分	query templateId
+GET	/equipHealth/getAlarmLevels	报警等级枚举列表	
+GET	/equipHealth/getDefaultTemplate	获取默认健康规则模板	
+GET	/equipHealth/getLatestBySn	查询设备最新健康指标（含巡检维度聚合）	query sn
+GET	/equipHealth/listTemplates	查询所有健康规则模板	
+GET	/expose/frontendConfig	前端公开配置	
+GET	/gateway/dgw/devices	DGW 设备列表	query id
+GET	/gateway/dgw/points	DGW 点位列表	query id; query deviceId
+GET	/gateway/getAll	OPC UA 连接列表（兼容）	
+GET	/gateway/getByProtocol	按协议查询连接列表	query protocol
+GET	/gateway/protocols	协议枚举列表	
+GET	/gateway/selectById	按ID查询	query id
+GET	/gateway/start	启用	query id
+GET	/gateway/stop	停用	query id
+GET	/inspection/item/itemTypes	巡检项类型枚举	
+GET	/inspection/item/listAllPool	公共库巡检项列表（供模板「从巡检项载入」使用）	
+GET	/inspection/item/listByTemplateId	根据模板ID查询列表	query templateId
+GET	/inspection/item/selectById	根据ID查询	query id
+GET	/inspection/person/selectById	根据ID查询	query id
+GET	/inspection/plan/cycleTypes	周期类型枚举	
+GET	/inspection/plan/disable	停用计划	query planId
+GET	/inspection/plan/enable	启用计划	query planId
+GET	/inspection/plan/generateTasks	手动生成巡检任务	query planId
+GET	/inspection/plan/selectById	根据ID查询	query id
+GET	/inspection/record/resultTypes	巡检结果枚举	
+GET	/inspection/record/selectById	根据ID查询	query id
+GET	/inspection/task/listByPlanId	按计划ID查询任务列表	query planId
+GET	/inspection/task/selectById	根据ID查询	query id
+GET	/inspection/task/statusTypes	任务执行状态枚举（后端统一管理）	
+GET	/inspection/template/itemTypes	巡检项类型枚举	
+GET	/inspection/template/selectById	根据ID查询	query id
+GET	/inspection/template/selectList	模板列表（下拉）	
+GET	/inspection/template/selectWithItems	查询模板及其巡检项	query templateId
+GET	/line/downloadS7	s7下载	query lineId; query serverName
+GET	/line/selectByCode	通过code查询所有	query code
+GET	/line/selectById	通过id查询所有	query id
+GET	/line/type	类型	
+GET	/localFile/browse	浏览目录（文件与子目录）	query dir
+GET	/localFile/download	下载文件	query path
+GET	/localFile/list	列出目录下文件	query dir
+GET	/message/connect	连接实时通道	query clientId
+GET	/message/countUnread	统计未读	
+GET	/message/listen	listen	
+GET	/message/read	已读	query messageId
+GET	/message/selectById	分页	query id; query accId
+GET	/mo/adjust/logs	调整审计日志	query moCode
+GET	/mo/adjust/reconcile	surplus 对账	query moCode
+GET	/mo/selectById	通过id查询所有	query id
+GET	/mo/status	状态	
+GET	/mps/selectById	id查詢	query id
+GET	/mps/startTf	流程开始	query tfId
+GET	/mps/status	状态	
+GET	/notify/complete	完成	query id
+GET	/notify/messageSources	消息来源	
+GET	/notify/messageTypes	消息类型	
+GET	/notify/notifyStatus	通知状态	
+GET	/notify/start	开启	query id
+GET	/processes/execution/recipes	列出配置文件工艺配方	
+GET	/processes/execution/recipes/by-name/{stepName}	按工序名称查询引擎模板	path stepName
+GET	/processes/execution/recipes/{recipeId}	查询工艺配方详情	path recipeId
+GET	/product/listAll	查询全部（用于下拉）	
+GET	/product/selectByCode	根据产品编号查询	query code
+GET	/product/selectById	根据ID查询	query id
+GET	/productModel/listByProductCode	按产品编号列出型号	query productCode
+GET	/productModel/selectById	根据ID查询型号	query id
+GET	/sync/breakpointProcess	断点重入	query id
+GET	/sync/selectById	id查詢	query id
+GET	/sync/status	状态	
+GET	/sync/syncTx	事务	
+GET	/task/selectById	id查詢	query id
+GET	/task/start	启用	query id
+GET	/task/stop	停用	query id
+GET	/task/timerTask	所有的定时任务	
+GET	/tf/selectById	通过id查询	query id
+GET	/tf/selectByLineId	根据产线id查询	query lineId
+GET	/tf/structType	结构类型	
+GET	/tfEdge/selectByLineId	根据产线id查询边关系	query lineId
+GET	/workshop/getScadaUrl	设置设备配置	query workshopId
+GET	/workshop/getScadaUrlByWorkshopCode	场景SCADA配置	query workshopCode; query platform
+GET	/workshop/getWorkshopRealtimeCollect	获取场景实时采集数据	query workshopCode
+GET	/workshop/queryConfigCollect	场景采集配置	query workshopId
+GET	/workshop/queryMeta2dConfig	场景Meta2d组态配置	query workshopId
+GET	/workshop/queryScadaConfig	场景SCADA配置	query workshopId
+GET	/workshop/scadaServer	获取所有SCADA服务类型	
+GET	/workshop/selectAssign	查询分配的树	query assignId
+GET	/workshop/selectTree	查询所有树	
+GET	/workshop/selectUserAssignTree	查询分配的树	
+POST	/BOM/addOrUpdate	新增或修改根据id	body BOMDto
+POST	/BOM/delete	删除	body IdsDto
+POST	/BOM/selectByPage	分页查询	body BOMPageQuery
+POST	/BOMC/addOrUpdate	新增或修改根据id	body BOMCDto
+POST	/BOMC/delete	删除	body IdsDto
+POST	/devg/addOrUpdate	新增或修改根据id	body DevgDto
+POST	/devg/bindEquips	绑定设备	body DgEquipBindDto
+POST	/devg/delete	删除	body IdsDto
+POST	/devg/saveEquipProcess	保存设备原料容量	body DgEquipProcessDto
+POST	/devg/selectByPage	分页	body DevgPageQuery
+POST	/devg/unbindEquips	解绑设备	body DgEquipBindDto
+POST	/equip/addOrUpdate	新增或修改根据id	body EquipDto
+POST	/equip/collect/delete	删除	body IdsDto
+POST	/equip/collect/selectByPage	分页查询	body EquipCollectPageQuery
+POST	/equip/countRealtime	统计实时数据	body EquipPageQuery
+POST	/equip/delete	删除	body IdsDto
+POST	/equip/selectByPage	分页查询	body EquipPageQuery
+POST	/equip/setEquipConfig	设置设备配置	body GwBindingDto
+POST	/equip/writeControl	控制写入	body EquipControlWriteDto
+POST	/equipHealth/computeAndSave	计算并保存设备健康指标	body EquipHealthComputeQuery
+POST	/equipHealth/listByStatTime	按统计时间查询健康指标列表（含巡检维度聚合），statTime 格式 yyyy-MM-dd HH:mm:ss	body EquipHealthIndicatorPageQuery
+POST	/equipHealth/saveTemplate	保存健康规则模板	body EquipHealthRuleTemplateDto
+POST	/equipRecordAlarm/countMerging	统计	body EquipRecordCountQuery
+POST	/equipRecordAlarm/delete	删除	body IdsDto
+POST	/equipRecordAlarm/selectByPage	分页查询	body EquipRecordAlarmPageQuery
+POST	/equipRecordOnline/countMerging	统计	body EquipRecordCountQuery
+POST	/equipRecordOnline/delete	删除	body IdsDto
+POST	/equipRecordOnline/selectByPage	分页查询	body EquipRecordOnlinePageQuery
+POST	/equipRecordRun/countMerging	统计	body EquipRecordCountQuery
+POST	/equipRecordRun/delete	删除	body IdsDto
+POST	/equipRecordRun/selectByPage	分页查询	body EquipRecordRunPageQuery
+POST	/equipStateSnapshot/countNumByTime	通过时间段统计设备	body EquipStateSnapshotCountQuery
+POST	/equipStateSnapshot/delete	删除	body IdsDto
+POST	/equipStateSnapshot/selectByPage	分页查询	body EquipStateSnapshotPageQuery
+POST	/expose/queryMPSFlow	查询计划执行流程	body MPSTFQuery
+POST	/expose/resetLineTF	重设流程计划	body ResetLineTFDto
+POST	/flow/mps	计划流程	body MPSFlowDto
+POST	/flow/mpsFlowComplete	计划流程完成	
+POST	/gateway/addOrUpdate	新增或修改	body GatewayDto
+POST	/gateway/delete	删除	body IdsDto
+POST	/gateway/selectByPage	分页查询	body GatewayPageQuery
+POST	/inspection/item/addOrUpdate	新增或修改	body InspectItemDto
+POST	/inspection/item/delete	删除	body IdsDto
+POST	/inspection/item/selectByPage	分页查询	body InspectItemPageQuery
+POST	/inspection/person/addOrUpdate	新增或修改（支持关联已有账户或同步添加账户）	body InspectPersonSaveRequest
+POST	/inspection/person/delete	删除	body IdsDto
+POST	/inspection/person/selectByPage	分页查询	body InspectPersonPageQuery
+POST	/inspection/plan/addOrUpdate	新增或修改	body InspectPlanDto
+POST	/inspection/plan/delete	删除	body IdsDto
+POST	/inspection/plan/selectByPage	分页查询	body InspectPlanPageQuery
+POST	/inspection/record/addOrUpdate	新增或修改	body InspectRecordDto
+POST	/inspection/record/delete	删除	body IdsDto
+POST	/inspection/record/save	生成巡检记录（APP 提交）	body InspectRecordSaveRequest
+POST	/inspection/record/selectByPage	分页查询	body InspectRecordPageQuery
+POST	/inspection/task/addOrUpdate	新增或修改	body InspectTaskDto
+POST	/inspection/task/assign	任务指派：将任务指派给指定巡检人员	body InspectTaskAssignRequest
+POST	/inspection/task/delete	删除	body IdsDto
+POST	/inspection/task/restartOverdue	重新开始：将已逾期的任务重置为待执行	body IdsDto
+POST	/inspection/task/selectByPage	分页查询	body InspectTaskPageQuery
+POST	/inspection/template/addOrUpdate	新增或修改（可带巡检项）	body InspectTemplateDto
+POST	/inspection/template/delete	删除	body IdsDto
+POST	/inspection/template/selectByPage	分页查询	body InspectTemplatePageQuery
+POST	/line/addOrUpdate	新增或修改根据id	body LineDto
+POST	/line/delete	删除	body IdsDto
+POST	/line/selectByPage	分页	body LinePageQuery
+POST	/localFile/delete	删除文件或目录	query path
+POST	/localFile/mkdir	新建目录	query dir; query name
+POST	/localFile/rename	重命名文件或目录	query path; query newName
+POST	/localFile/upload	上传文件	query file; query dir
+POST	/mat/addOrUpdate	新增或修改根据id	body MaterialDto
+POST	/mat/delete	删除	body IdsDto
+POST	/mat/selectByPage	分页	body MaterialPageQuery
+POST	/mc/addOrUpdate	新增或修改根据id	body MaterialClassifyDto
+POST	/mc/delete	删除	body IdsDto
+POST	/mc/selectByPage	分页	body MaterialClassifyPageQuery
+POST	/message/delete	删除	body IdsDto
+POST	/message/selectByPage	分页	body MessagePageQuery
+POST	/mo/addOrUpdate	新增或修改根据id	body MODto
+POST	/mo/adjust	生产订单调整	body MoAdjustCommand
+POST	/mo/adjust/preview	调整预览	body MoAdjustCommand
+POST	/mo/cancel	取消生产订单	
+POST	/mo/delete	删除草稿	body IdsDto
+POST	/mo/selectByPage	分页	body MOPageQuery
+POST	/mps/addBatch	批量新增	
+POST	/mps/addOrUpdate	新增或修改根据id	body MPSDto
+POST	/mps/changePriority	改变优先级	body ChangePriorityDto
+POST	/mps/delete	删除	body IdsDto
+POST	/mps/joinQueue	加入生产队列	body MPSQueueOperateDto
+POST	/mps/joinQueueBatch	批量加入生产队列	
+POST	/mps/jumpQueue	插队	body MPSQueueOperateDto
+POST	/mps/removeQueue	移出生产队列	body MPSQueueOperateDto
+POST	/mps/selectBoard	看板聚合查询	body MPSBoardViewQuery
+POST	/mps/selectByPage	分页查询	body MPSViewPageQuery
+POST	/notify/addOrUpdate	新增或修改根据id	body NotifyDto
+POST	/notify/delete	删除	body IdsDto
+POST	/notify/selectByPage	分页	body NotifyPageQuery
+POST	/processes/execution/script/hot-reload	热刷新工序脚本	body ProcessStepScriptHotReloadRequest
+POST	/processes/execution/simulate/signals	更新仿真过程量	body ProcessStepSimulationSignalsRequest
+POST	/processes/execution/simulate/start	启动仿真	body ProcessStepSimulationStartRequest
+POST	/processes/execution/simulate/status	查询仿真状态	body ProcessStepSimulationSessionRequest
+POST	/processes/execution/simulate/stop	停止仿真	body ProcessStepSimulationSessionRequest
+POST	/processes/execution/simulate/tick	仿真推进一步	body ProcessStepSimulationTickRequest
+POST	/product/addOrUpdate	新增或修改	body ProductDto
+POST	/product/delete	删除	body IdsDto
+POST	/product/selectByPage	分页查询	body ProductPageQuery
+POST	/productModel/addOrUpdate	新增或修改型号	body ProductModelDto
+POST	/productModel/delete	删除型号	body IdsDto
+POST	/sync/addOrUpdate	新增或修改根据id	body SyncDto
+POST	/sync/delete	删除	body IdsDto
+POST	/sync/selectByPage	分页查询	body SyncPageQuery
+POST	/task/addOrUpdate	新增更新	body TaskDto
+POST	/task/delete	删除	body IdsDto
+POST	/task/selectByPage	分页查询	body TaskPageQuery
+POST	/tf/addOrUpdate	新增或修改根据id	body TFDto
+POST	/tf/delete	删除	body IdsDto
+POST	/tfEdge/saveByLineId	保存整张边关系图(以 lineId 为粒度)	body TFEdgeSaveDto
+POST	/workshop/addOrUpdate	新增或修改根据id	body WorkshopDto
+POST	/workshop/assign	分配	body WorkshopAssignBatchDto
+POST	/workshop/collect/delete	删除	body IdsDto
+POST	/workshop/collect/selectByPage	分页查询	body WorkshopCollectPageQuery
+POST	/workshop/delete	删除	body IdsDto
+POST	/workshop/setConfigCollect	设置场景采集配置	body WorkshopConfigCollectDto
+POST	/workshop/setMeta2dConfig	设置场景Meta2d组态配置	body WorkshopConfigMeta2dDto
+POST	/workshop/setScadaConfig	设置场景SCADA配置	body WorkshopConfigScadaDto

@@ -74,9 +74,7 @@
 
 移动端是 [uni-app x](omes-iomp-app/README.md)，面向小程序和 Android。默认底部为设备、场景、消息和我的，可查看设备详情、采集值、运行状态、场景组态和 GIS。巡检任务页已实现，默认 Tab 未挂出巡检入口。
 
-[AI 服务](omes-iomp-ai/README.md) 独立部署，默认端口 `10011`。对话先按问题路由到一个只读执行器：设备、告警、巡检、场景、健康、生产订单、产线原料、消息同步或知识库。巡检知识库提供重建索引、入库和问答，默认向量库为 Qdrant，集合名 `omes_inspection_kb`。模型供应商支持 OpenAI、DeepSeek、通义、以及需自行配置兼容端点的 Anthropic 和 Gemini。浏览器经 SAS 访问 `/inspection/ai/**`，由网关转到 AI 服务（`OMES_AI_URL`，默认 `http://127.0.0.1:10011`）。管理端菜单为「AI对话」和「AI知识库」。
-
-[LangGraph 对照服务](omes-iomp-ai-langgraph/README.md) 用 Python 实现同一套接口，默认端口 `10012`。Java 服务保留。对比时把 `OMES_AI_URL` 指到其中一个地址。
+[AI 服务](omes-iomp-ai-langgraph/README.md) 用 Python 和 LangGraph 独立部署，默认端口 `10012`。对话先按问题路由到一个只读执行器：设备、告警、巡检、场景、健康、生产计划、产线原料、消息同步或知识库。巡检知识库提供重建索引、入库和问答，默认向量库为 Qdrant，集合名 `omes_inspection_kb_langgraph`。模型走 OpenAI 兼容接口，默认是本机 Ollama。浏览器经 SAS 访问 `/inspection/ai/**`，由网关转到 AI 服务（`OMES_AI_URL`，默认 `http://127.0.0.1:10012`）。管理端菜单为「AI对话」和「AI知识库」。
 
 ## 进程与端口
 
@@ -86,8 +84,7 @@
 | `omes-iomp-runner-sas` | `com.ourexists.omes.sas.SasApp` | 9400 | OAuth2 与 API 网关，浏览器只访问它 |
 | 管理端开发服务器 | — | 5173 | 本地页面 |
 | 移动端 H5 | — | 9990 | 本地 H5 |
-| `omes-iomp-ai` | `com.ourexists.omes.App` | 10011 | 使用代理编排或知识库时 |
-| `omes-iomp-ai-langgraph` | `app.main:create_app` | 10012 | 与 Java AI 做同一接口的能力对比 |
+| `omes-iomp-ai-langgraph` | `app.main:create_app` | 10012 | 使用对话编排或知识库时 |
 | Flink Web UI（Compose 映射） | — | 10018 | 集群模式查看作业 |
 
 SAS 校验令牌后把业务 API 转发到 Admin，把 `/inspection/ai/**` 转发到 AI 服务，不托管前端静态页。令牌存在 Redis。Admin 信任网关带入的身份，两边的 `OMES_INTERNAL_SERVICE_KEY` 保持一致。登录使用验证码滑块，客户端为 `mes`。
@@ -114,8 +111,7 @@ SAS 校验令牌后把业务 API 转发到 Admin，把 `/inspection/ai/**` 转�
 | `omes-iomp-flinker` | 设备流与场景流，各有处理模块、内嵌启动和集群提交 |
 | `omes-iomp-web-admin` | Vue 管理端，Maven 不编译前端 |
 | `omes-iomp-app` | uni-app x 移动端 |
-| `omes-iomp-ai` | 代理编排与知识库 |
-| `omes-iomp-ai-langgraph` | 同一套 AI 接口的 Python + LangGraph 对照，不进 Maven |
+| `omes-iomp-ai-langgraph` | 对话编排与知识库，Python + LangGraph，不进 Maven |
 
 ## 环境与构建
 
@@ -175,7 +171,7 @@ Linux / macOS 使用 `bash docker/docker.sh` 和相同子命令。脚本读取 `
 | [管理端介绍](管理端介绍.md) | 按页面说明值班、建档、巡检和生产怎么用 |
 | [管理端开发](omes-iomp-web-admin/README.md) | Node、Vite、网关代理 |
 | [移动端](omes-iomp-app/README.md) | HBuilderX 与接口地址 |
-| [AI](omes-iomp-ai/README.md) | 编排、模型和向量库 |
+| [AI](omes-iomp-ai-langgraph/README.md) | 编排、模型和向量库 |
 | [Flink](omes-iomp-flinker/README.md) | 设备流、场景流的两种启动方式 |
 | [Docker](docker/README.md) | 镜像、网络和 Compose |
 | [贡献](CONTRIBUTING.md) | 提交前阅读 |

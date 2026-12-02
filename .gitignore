@@ -167,8 +167,12 @@ Desktop.ini
 .tmp/
 .temp/
 
-# Python AI comparison module
+# Python
 __pycache__/
-*.pyc
-omes-iomp-ai-langgraph/.venv/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
 omes-iomp-ai-langgraph/data/
