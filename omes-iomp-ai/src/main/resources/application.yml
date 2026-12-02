@@ -3,6 +3,10 @@ server:
   servlet:
     context-path: /
 spring:
+  servlet:
+    multipart:
+      max-file-size: 8MB
+      max-request-size: 8MB
   mvc:
     static-path-pattern: static/**
   application:
@@ -35,11 +39,11 @@ spring:
   ai:
     openai:
       api-key: ${DMR_API_KEY:docker}
-      base-url: ${DMR_BASE_URL:http://127.0.0.1:12434/engines/v1}
+      base-url: ${DMR_BASE_URL:http://localhost:11434/v1}
       chat:
-        model: ${DMR_CHAT_MODEL:ai/qwen3}
+        model: ${DMR_CHAT_MODEL:qwen3.5:4b}
       embedding:
-        model: ${DMR_EMBED_MODEL:ai/granite-embedding-multilingual}
+        model: ${DMR_EMBED_MODEL:granite-embedding:278m}
 ai:
   gateway:
     internal-service-key: ${OMES_INTERNAL_SERVICE_KEY:d41ab5d5775f90e753d2cba0b3099e6523c285864e64a2ac6c46cbdcdb216091}

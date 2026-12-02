@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpOutlined, CommentOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons-vue'
+import { XMarkdown } from '@ant-design-x-vue/x-markdown'
+import '@ant-design-x-vue/x-markdown/themes/light.css'
 import {
   createAiSession,
   deleteAiSession,
@@ -32,6 +34,34 @@ const thread = computed(() => {
     ...messages.value,
     { id: 'pending-user', sessionId: activeId.value, role: 'user', content: pending.value },
   ]
+})
+
+const blocks = computed(() => {
+  const rows: Array<
+    | { id: string; kind: 'user' | 'answer'; content: string }
+    | { id: string; kind: 'thought'; notes: { id: string; role: string; content: string }[] }
+  > = []
+  let notes: { id: string; role: string; content: string }[] = []
+  const flush = () => {
+    if (!notes.length) {
+      return
+    }
+    rows.push({ id: `thought-${notes[0].id}`, kind: 'thought', notes })
+    notes = []
+  }
+  for (const item of thread.value) {
+    if (isUser(item.role)) {
+      flush()
+      rows.push({ id: item.id, kind: 'user', content: item.content })
+    } else if (isFinal(item.role)) {
+      flush()
+      rows.push({ id: item.id, kind: 'answer', content: item.content })
+    } else if (item.content) {
+      notes.push({ id: item.id, role: item.role, content: item.content })
+    }
+  }
+  flush()
+  return rows
 })
 
 const centered = computed(() => thread.value.length === 0 && !sending.value)
@@ -182,8 +212,8 @@ onMounted(async () => {
         @click="choose(item.sessionId)"
       >
         <CommentOutlined />
-        <span>{{ item.title || t('aiPage.newChat') }}</span>
-        <DeleteOutlined class="ai-chat__delete" @click.stop="onDelete(item.sessionId)" />
+        <span class="ai-chat__title" :title="item.title || t('aiPage.newChat')">{{ item.title || t('aiPage.newChat') }}</span>
+        <DeleteOutlined class="ai-chat__delete" :aria-label="t('aiPage.delete')" @click.stop="onDelete(item.sessionId)" />
       </button>
     </aside>
 
@@ -195,17 +225,21 @@ onMounted(async () => {
       </div>
       <div v-else ref="listRef" class="ai-chat__thread">
         <div class="ai-chat__column">
-          <article
-            v-for="item in thread"
-            :key="item.id"
-            class="ai-chat__turn"
-            :class="{ 'is-user': isUser(item.role), 'is-note': !isUser(item.role) && !isFinal(item.role) }"
-          >
-            <div v-if="!isUser(item.role)" class="ai-chat__who">
-              {{ isFinal(item.role) ? t('aiPage.assistant') : item.role }}
-            </div>
-            <div class="ai-chat__text">{{ item.content }}</div>
-          </article>
+          <template v-for="item in blocks" :key="item.id">
+            <article v-if="item.kind === 'user'" class="ai-chat__turn is-user">
+              <div class="ai-chat__text">{{ item.content }}</div>
+            </article>
+            <details v-else-if="item.kind === 'thought'" class="ai-chat__thought">
+              <summary>{{ t('aiPage.thought') }}</summary>
+              <div v-for="note in item.notes" :key="note.id" class="ai-chat__note">
+                <XMarkdown class-name="x-markdown-light" :content="note.content" open-links-in-new-tab />
+              </div>
+            </details>
+            <article v-else class="ai-chat__turn">
+              <div class="ai-chat__who">{{ t('aiPage.assistant') }}</div>
+              <XMarkdown class-name="x-markdown-light" :content="item.content" open-links-in-new-tab />
+            </article>
+          </template>
           <div v-if="sending" class="ai-chat__thinking">
             <span /><span /><span />
           </div>
@@ -288,17 +322,20 @@ onMounted(async () => {
 
 .ai-chat__session {
   height: 40px;
-  padding: 0 10px;
+  padding: 0 6px 0 10px;
   font-size: 14px;
 }
 
-.ai-chat__session span {
+.ai-chat__session > :deep(.anticon) {
+  flex: none;
+}
+
+.ai-chat__title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
 }
 
 .ai-chat__session.is-active {
@@ -306,6 +343,12 @@ onMounted(async () => {
 }
 
 .ai-chat__delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   opacity: 0;
   color: var(--omes-color-text-secondary, #6b6b6b);
 }
@@ -313,6 +356,11 @@ onMounted(async () => {
 .ai-chat__session:hover .ai-chat__delete,
 .ai-chat__session:focus-within .ai-chat__delete {
   opacity: 1;
+}
+
+.ai-chat__delete:hover {
+  background: color-mix(in srgb, var(--omes-color-text, #000) 8%, transparent);
+  color: var(--omes-color-error, #b10e1c);
 }
 
 .ai-chat__side-label {
@@ -394,7 +442,6 @@ onMounted(async () => {
   margin: 0 0 22px;
   font-size: 16px;
   line-height: 1.7;
-  white-space: pre-wrap;
   word-break: break-word;
 }
 
@@ -408,6 +455,17 @@ onMounted(async () => {
   padding: 10px 16px;
   border-radius: 22px;
   background: var(--omes-color-bg-muted, #f4f4f4);
+  white-space: pre-wrap;
+}
+
+.ai-chat__turn :deep(.x-markdown),
+.ai-chat__note :deep(.x-markdown) {
+  white-space: normal;
+}
+
+.ai-chat__turn :deep(.x-markdown) > :last-child,
+.ai-chat__note :deep(.x-markdown) > :last-child {
+  margin-bottom: 0;
 }
 
 .ai-chat__who {
@@ -419,11 +477,47 @@ onMounted(async () => {
   justify-content: flex-start;
 }
 
-.ai-chat__turn.is-note {
-  margin-bottom: 10px;
+.ai-chat__thought {
+  margin: 0 0 10px;
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.55;
+  color: var(--omes-color-text-secondary, #6b6b6b);
+}
+
+.ai-chat__thought summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
   color: var(--omes-color-text-tertiary, #8e8e8e);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.ai-chat__thought summary::-webkit-details-marker {
+  display: none;
+}
+
+.ai-chat__thought summary::before {
+  content: '';
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 4px 0 4px 5px;
+  border-color: transparent transparent transparent currentColor;
+  transition: transform 0.15s ease;
+}
+
+.ai-chat__thought[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.ai-chat__note {
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--omes-color-border, #ececec);
+  word-break: break-word;
 }
 
 .ai-chat__thinking {

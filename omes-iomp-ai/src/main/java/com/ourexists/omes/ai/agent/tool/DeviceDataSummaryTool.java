@@ -18,11 +18,11 @@ public class DeviceDataSummaryTool {
         this.portalDeviceDataProxyService = portalDeviceDataProxyService;
     }
 
-    @Tool(name = "device.data.summary", description = "查询设备与点检数据汇总，返回设备数量、在线/告警数量及最近点检记录摘要")
+    @Tool(name = "device.data.summary", description = "查询设备台账和实时统计，返回总数、在线、离线、运行、停止、告警，以及当前页设备和附带的点检记录")
     public AgentToolResult query(
-            @ToolParam(description = "用户原始问题，用于提取设备关键字", required = false) String queryText,
-            @ToolParam(description = "设备名称，可选", required = false) String equipName,
-            @ToolParam(description = "设备编码，可选", required = false) String equipSn,
+            @ToolParam(description = "用户原话。统计全部设备时不要把整句问题当成设备名", required = false) String queryText,
+            @ToolParam(description = "设备名称。用户没有点名某台设备时留空", required = false) String equipName,
+            @ToolParam(description = "设备编码。用户没有点名某台设备时留空", required = false) String equipSn,
             @ToolParam(description = "统计天数，范围1-30，默认7", required = false) Integer days,
             @ToolParam(description = "分页大小，范围1-50，默认10", required = false) Integer pageSize
     ) {

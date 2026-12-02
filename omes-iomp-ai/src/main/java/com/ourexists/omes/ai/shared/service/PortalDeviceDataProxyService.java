@@ -23,20 +23,21 @@ public class PortalDeviceDataProxyService {
     }
 
     public String summarizeDevice(String queryText, Map<String, Object> filters) {
-        String keyword = firstNonBlank(
-                asText(filters, "equipName"),
-                asText(filters, "equipSn"),
-                normalizeKeyword(queryText)
-        );
+        String keyword = deviceKeyword(queryText, filters);
         int pageSize = clamp(asInt(filters, "pageSize", 10), 1, 50);
         int days = clamp(asInt(filters, "days", 7), 1, 30);
         List<?> equipList = callList("/equip/selectByPage", buildEquipQuery(keyword, pageSize));
         Map<String, Object> realtime = callMap("/equip/countRealtime", buildEquipQuery(keyword, pageSize));
         List<?> inspectRecords = callList("/inspection/record/selectByPage", buildInspectRecordQuery(keyword, pageSize, days));
-        Object online = realtime.getOrDefault("onlineNum", 0);
-        Object alarm = realtime.getOrDefault("alarmNum", 0);
-        return "设备数据汇总：设备 " + equipList.size() + " 台，在线 " + online + " 台，告警 " + alarm
-                + " 台；点检记录 " + inspectRecords.size() + " 条。建议优先排查告警设备并核对最近点检项。";
+        return "设备实时：总数 " + realtime.getOrDefault("total", equipList.size())
+                + "，在线 " + realtime.getOrDefault("online", 0)
+                + "，离线 " + realtime.getOrDefault("offline", 0)
+                + "，运行 " + realtime.getOrDefault("run", 0)
+                + "，停止 " + realtime.getOrDefault("stopped", 0)
+                + "，告警 " + realtime.getOrDefault("alarm", 0)
+                + "。\n" + PortalRows.brief("设备", equipList, 8, "name", "selfCode", "onlineState", "runState", "alarmState")
+                + "\n在线、运行、告警状态：1为是，0为否。"
+                + "\n" + PortalRows.brief("点检记录", inspectRecords, 5, "equipName", "score", "recordTime");
     }
 
     public String summarizeAlarm(String queryText, Map<String, Object> filters) {
@@ -50,7 +51,17 @@ public class PortalDeviceDataProxyService {
             }
         }
         List<?> alarms = callList("/equipRecordAlarm/selectByPage", buildAlarmQuery(sn, pageSize, days, filters));
-        return "告警汇总：近 " + days + " 天告警记录 " + alarms.size() + " 条。请按设备编号核对告警起止时间，不要猜测根因。";
+        return "告警汇总：近 " + days + " 天 " + PortalRows.brief("告警", alarms, 8, "sn", "reason", "level", "state", "startTime")
+                + "\n等级：0轻微，1一般，2严重，3故障。不要猜测根因。";
+    }
+
+    String deviceKeyword(String queryText, Map<String, Object> filters) {
+        String named = firstNonBlank(asText(filters, "equipName"), asText(filters, "equipSn"));
+        if (!named.isBlank()) {
+            return named;
+        }
+        String text = normalizeKeyword(queryText);
+        return looksLikeEquipCode(text) ? text : "";
     }
 
     Map<String, Object> buildEquipQuery(String keyword, int pageSize) {

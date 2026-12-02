@@ -1,4 +1,4 @@
-import { get, post } from '@/api/request'
+import request, { get, post } from '@/api/request'
 
 const AI_TIMEOUT = 120000
 
@@ -60,6 +60,35 @@ export function sendAiChat(message: string, sessionId?: string) {
   )
 }
 
+export interface KnowledgeDocument {
+  id: string
+  title: string
+  category: string
+  source: string
+  chunkCount: number
+  createdAt: number
+  preview?: string
+}
+
+export interface KnowledgeHit {
+  docId?: string
+  title?: string
+  text: string
+  score?: number
+}
+
+export function fetchKnowledgeDocuments() {
+  return get<{ documents: KnowledgeDocument[]; provider?: string }>(
+    '/inspection/ai/knowledge/documents',
+  )
+}
+
+export function deleteKnowledgeDocument(docId: string) {
+  return post<{ deleted: boolean }>(
+    `/inspection/ai/knowledge/documents/delete?docId=${encodeURIComponent(docId)}`,
+  )
+}
+
 export function reindexAiKnowledge(limit?: number) {
   return post<{ indexed: number; provider?: string }>(
     '/inspection/ai/knowledge/reindex',
@@ -68,8 +97,19 @@ export function reindexAiKnowledge(limit?: number) {
   )
 }
 
+export function extractAiKnowledge(file: File) {
+  const form = new FormData()
+  form.append('file', file)
+  return request
+    .post<{ text: string; title?: string }>('/inspection/ai/knowledge/extract', form, {
+      timeout: AI_TIMEOUT,
+    })
+    .then(({ data }) => data)
+}
+
 export function ingestAiKnowledge(payload: {
   knowledgeType: string
+  category?: string
   sourceName?: string
   textContent?: string
   structuredContent?: string
@@ -82,9 +122,10 @@ export function ingestAiKnowledge(payload: {
 }
 
 export function askAiKnowledge(question: string, topK?: number) {
-  return post<{ answer: string }>(
+  return post<{ answer: string; references?: KnowledgeHit[] }>(
     '/inspection/ai/knowledge/ask',
     { question, topK: topK && topK > 0 ? topK : undefined },
     { timeout: AI_TIMEOUT },
   )
 }
+

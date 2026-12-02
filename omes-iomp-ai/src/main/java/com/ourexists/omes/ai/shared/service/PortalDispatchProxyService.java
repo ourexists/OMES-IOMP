@@ -25,8 +25,9 @@ public class PortalDispatchProxyService {
         int pageSize = clamp(asInt(filters, "pageSize", 10), 1, 50);
         List<?> mpsList = callList("/mps/selectByPage", buildMpsQuery(keyword, pageSize));
         List<?> moList = callList("/mo/selectByPage", buildMoQuery(keyword, pageSize));
-        return "调度视图汇总：MPS计划 " + mpsList.size() + " 条，MO工单 " + moList.size()
-                + " 条。可继续执行插队(jumpQueue)、入队(joinQueue)、调优优先级(changePriority)。";
+        return PortalRows.brief("MPS", mpsList, 8, "moCode", "productName", "line", "status", "sequence")
+                + "\n" + PortalRows.brief("生产订单", moList, 8, "selfCode", "productName", "lineName", "statusDesc", "status", "surplus")
+                + "\n订单状态：0待投产，1部分投产，2投产完成，3生产完成，4已取消。以上为查询结果，不能在这里改排程。";
     }
 
     private Map<String, Object> buildMpsQuery(String keyword, int pageSize) {

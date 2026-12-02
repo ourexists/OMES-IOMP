@@ -9,6 +9,8 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Enumeration;
 import java.util.Map;
 
@@ -29,6 +31,16 @@ public class PortalHttpClient {
                 .uri(url)
                 .headers(headers -> headers.addAll(forwardHeaders()))
                 .body(body)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {
+                });
+    }
+
+    public Map<String, Object> get(String path, Map<String, ?> query) {
+        String url = trimEndSlash(properties.getPortalBaseUrl()) + path + queryString(query);
+        return restClient.get()
+                .uri(url)
+                .headers(headers -> headers.addAll(forwardHeaders()))
                 .retrieve()
                 .body(new ParameterizedTypeReference<>() {
                 });
@@ -68,6 +80,27 @@ public class PortalHttpClient {
                 copyHeaderIfPresent(request, headers, name);
             }
         }
+    }
+
+    private String queryString(Map<String, ?> query) {
+        if (query == null || query.isEmpty()) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (Map.Entry<String, ?> entry : query.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) {
+                continue;
+            }
+            String value = String.valueOf(entry.getValue()).trim();
+            if (value.isEmpty()) {
+                continue;
+            }
+            builder.append(builder.isEmpty() ? '?' : '&');
+            builder.append(URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8));
+            builder.append('=');
+            builder.append(URLEncoder.encode(value, StandardCharsets.UTF_8));
+        }
+        return builder.toString();
     }
 
     private String trimEndSlash(String value) {

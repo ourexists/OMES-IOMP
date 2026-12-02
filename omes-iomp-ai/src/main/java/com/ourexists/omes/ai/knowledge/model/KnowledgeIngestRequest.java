@@ -21,6 +21,11 @@ public class KnowledgeIngestRequest {
     private String sourceName;
 
     /**
+     * fault | standard | guide | asset | inspection
+     */
+    private String category;
+
+    /**
      * 非结构化文本内容
      */
     private String textContent;

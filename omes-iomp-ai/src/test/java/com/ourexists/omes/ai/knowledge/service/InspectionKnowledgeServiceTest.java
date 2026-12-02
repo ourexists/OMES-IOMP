@@ -1,6 +1,7 @@
 package com.ourexists.omes.ai.knowledge.service;
 
 import com.ourexists.omes.ai.config.AgentProperties;
+import com.ourexists.omes.ai.knowledge.model.KnowledgeDocument;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
@@ -12,6 +13,7 @@ import java.util.Map;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
@@ -45,6 +47,20 @@ class InspectionKnowledgeServiceTest {
         service.searchFromQdrant(new float[]{0.2f}, 3);
 
         server.verify();
+    }
+
+    @Test
+    void clearInspectionKeepsManualDocuments() {
+        InspectionKnowledgeService service = service(null);
+        KnowledgeDocument manual = service.addDocument("轴承手册", "asset", "manual", List.of("轴承更换步骤：先断电"));
+        service.addDocument("泵组点检", "inspection", "inspection", List.of("泵组振动偏大"));
+
+        service.clearInspectionKnowledge();
+
+        assertEquals(List.of(manual.getId()), service.listDocuments().stream().map(KnowledgeDocument::getId).toList());
+        assertEquals(List.of("轴承更换步骤：先断电"), service.searchKnowledge("轴承", 1));
+        assertTrue(service.deleteDocument(manual.getId()));
+        assertEquals(List.of(), service.listDocuments());
     }
 
     @Test

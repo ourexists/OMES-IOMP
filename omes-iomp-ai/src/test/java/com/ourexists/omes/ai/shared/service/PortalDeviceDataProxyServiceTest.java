@@ -33,6 +33,21 @@ class PortalDeviceDataProxyServiceTest {
     }
 
     @Test
+    void countQuestionDoesNotFilterTheLedger() {
+        String keyword = service.deviceKeyword("现在有多少台设备", Map.of());
+        Map<String, Object> query = service.buildEquipQuery(keyword, 10);
+        assertFalse(query.containsKey("name"));
+        assertFalse(query.containsKey("selfCode"));
+    }
+
+    @Test
+    void namedEquipStillFiltersTheLedger() {
+        String keyword = service.deviceKeyword("现在有多少台设备", Map.of("equipSn", "EQ-01"));
+        Map<String, Object> query = service.buildEquipQuery(keyword, 10);
+        assertEquals("EQ-01", query.get("selfCode"));
+    }
+
+    @Test
     void inspectionQueryReplacesDaysWithRecordTimeRange() {
         Map<String, Object> query = service.buildInspectRecordQuery("一号风机", 10, 7);
         assertFalse(query.containsKey("days"));

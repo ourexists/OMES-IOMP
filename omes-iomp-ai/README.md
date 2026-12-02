@@ -27,9 +27,23 @@ java -jar omes-iomp-ai/target/omes-iomp-ai-1.0.1-SNAPSHOT.jar
 
 ## 编排与模型
 
-执行器在 `InspectionOrchestrator` 里用 Spring AI Alibaba 的 `ReactAgent.builder()` 组装，再交给 `LlmRoutingAgent` 按各执行器的 `description` 选择。单个执行器的结果由框架直接返回。模型和连接使用 Spring AI 配置 `spring.ai.openai.*`。
+执行器在 `InspectionOrchestrator` 里用 Spring AI Alibaba 的 `ReactAgent.builder()` 组装，再交给 `LlmRoutingAgent` 按各执行器的 `description` 选择一个。工具只查询 Admin 已有接口，不改档案、不派工、不下发控制。当前执行器：
 
-本地默认走 Docker Model Runner：`DMR_API_KEY`、`DMR_BASE_URL`（需带 `/v1`）、`DMR_CHAT_MODEL`、`DMR_EMBED_MODEL`。要换端点时设置 `SPRING_AI_OPENAI_API_KEY`、`SPRING_AI_OPENAI_BASE_URL`、`SPRING_AI_OPENAI_CHAT_MODEL`、`SPRING_AI_OPENAI_EMBEDDING_MODEL`，这些环境变量会覆盖 yml。兼容 OpenAI 协议的服务直接改这四个值。
+| 执行器 | 查询 |
+| --- | --- |
+| `device-agent` | 设备台账，以及在线、离线、运行、停止、告警数量 |
+| `alarm-agent` | 设备告警记录 |
+| `inspection-agent` | 巡检任务、计划和记录 |
+| `scene-agent` | 场景树和网关连接 |
+| `health-agent` | 设备健康得分和评分模板 |
+| `dispatch-agent` | 主生产计划和生产订单 |
+| `production-agent` | 产线、原料和 BOM |
+| `ops-agent` | 站内消息、同步事务和定时任务 |
+| `knowledge-agent` | 点检知识库检索；只有用户明确要求保存时才入库 |
+
+单个执行器的结果由框架直接返回。模型和连接使用 Spring AI 配置 `spring.ai.openai.*`。
+
+本地默认走 Ollama 的 OpenAI 兼容接口：`http://localhost:11434/v1`。要换端点时设置 `SPRING_AI_OPENAI_API_KEY`、`SPRING_AI_OPENAI_BASE_URL`、`SPRING_AI_OPENAI_CHAT_MODEL`、`SPRING_AI_OPENAI_EMBEDDING_MODEL`，这些环境变量会覆盖 yml。`DMR_BASE_URL` 仍可覆盖 yml 里的默认地址。
 
 ## 部署变量
 

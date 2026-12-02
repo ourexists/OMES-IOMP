@@ -1,6 +1,8 @@
 package com.ourexists.omes.ai.knowledge.service;
 
 import com.ourexists.omes.ai.config.AgentProperties;
+import com.ourexists.omes.ai.knowledge.model.KnowledgeDocument;
+import com.ourexists.omes.ai.knowledge.model.KnowledgeHit;
 import org.springframework.ai.embedding.EmbeddingModel;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.ParameterizedTypeReference;
@@ -11,7 +13,7 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,9 +27,12 @@ public class InspectionKnowledgeService {
     private final AgentProperties properties;
     private final EmbeddingModel embeddingModel;
     private final RestClient restClient;
-    private final List<String> localKnowledge = Collections.synchronizedList(new ArrayList<>());
+    private final List<String> localKnowledge = new ArrayList<>();
     private final Map<String, float[]> localVectors = new ConcurrentHashMap<>();
     private final Map<String, String> localTextById = new ConcurrentHashMap<>();
+    // shortcut: document list lives in this process, same as the vector fallback; persist when the index must survive restart
+    private final Map<String, StoredDocument> documents = new ConcurrentHashMap<>();
+    private final Map<String, String> chunkToDoc = new ConcurrentHashMap<>();
     private volatile String activeBatchId = UUID.randomUUID().toString();
 
     public InspectionKnowledgeService(AgentProperties properties,
@@ -39,55 +44,104 @@ public class InspectionKnowledgeService {
     }
 
     public void replaceKnowledge(List<String> docs) {
-        localKnowledge.clear();
-        localVectors.clear();
-        localTextById.clear();
-        activeBatchId = UUID.randomUUID().toString();
-        if (docs != null && !docs.isEmpty()) {
-            addKnowledge(docs);
+        synchronized (localKnowledge) {
+            localKnowledge.clear();
+            localVectors.clear();
+            localTextById.clear();
+            documents.clear();
+            chunkToDoc.clear();
+            activeBatchId = UUID.randomUUID().toString();
+            if (docs != null && !docs.isEmpty()) {
+                addKnowledgeLocked(docs, null);
+            }
         }
         deleteStaleQdrantPoints();
     }
 
     public int addKnowledge(List<String> docs) {
-        if (docs == null || docs.isEmpty()) {
-            return 0;
+        synchronized (localKnowledge) {
+            return addKnowledgeLocked(docs, null);
         }
-        for (String text : docs) {
-            if (!StringUtils.hasText(text)) {
-                continue;
-            }
-            String id = UUID.randomUUID().toString();
-            localKnowledge.add(text);
-            float[] vector = embedOrNull(text);
-            localTextById.put(id, text);
-            if (vector != null) {
-                localVectors.put(id, vector);
-            }
-            if (isQdrantEnabled() && vector != null) {
-                upsertQdrantPoint(id, text, vector);
-            }
-        }
-        return docs.size();
     }
 
-    public List<String> searchKnowledge(String question, int topK) {
+    public KnowledgeDocument addDocument(String title, String category, String source, List<String> chunks) {
+        synchronized (localKnowledge) {
+            StoredDocument pending = new StoredDocument();
+            pending.id = UUID.randomUUID().toString();
+            pending.title = StringUtils.hasText(title) ? title.trim() : "未命名资料";
+            pending.category = StringUtils.hasText(category) ? category.trim() : "guide";
+            pending.source = StringUtils.hasText(source) ? source.trim() : "manual";
+            pending.createdAt = System.currentTimeMillis();
+            int stored = addKnowledgeLocked(chunks, pending);
+            if (stored == 0) {
+                return null;
+            }
+            documents.put(pending.id, pending);
+            return pending.toView();
+        }
+    }
+
+    public List<KnowledgeDocument> listDocuments() {
+        synchronized (localKnowledge) {
+            List<KnowledgeDocument> list = new ArrayList<>(documents.size());
+            for (StoredDocument document : documents.values()) {
+                list.add(document.toView());
+            }
+            list.sort(Comparator.comparingLong(KnowledgeDocument::getCreatedAt).reversed());
+            return list;
+        }
+    }
+
+    public boolean deleteDocument(String docId) {
+        if (!StringUtils.hasText(docId)) {
+            return false;
+        }
+        synchronized (localKnowledge) {
+            if (!removeDocumentLocked(docId)) {
+                return false;
+            }
+        }
+        deleteQdrant(matchFilter("must", "docId", docId));
+        return true;
+    }
+
+    public void clearInspectionKnowledge() {
+        synchronized (localKnowledge) {
+            List<String> ids = new ArrayList<>();
+            for (StoredDocument document : documents.values()) {
+                if ("inspection".equals(document.source)) {
+                    ids.add(document.id);
+                }
+            }
+            for (String id : ids) {
+                removeDocumentLocked(id);
+            }
+        }
+        Map<String, Object> filter = new HashMap<>();
+        filter.put("must", List.of(matchCondition("batchId", activeBatchId)));
+        filter.put("must_not", List.of(matchCondition("source", "manual")));
+        deleteQdrant(filter);
+    }
+
+    public List<KnowledgeHit> searchHits(String question, int topK) {
         if (question == null || question.isBlank()) {
-            return Collections.emptyList();
+            return List.of();
         }
         int actualTopK = Math.max(1, topK);
         float[] queryVector = embedOrNull(question);
         if (isQdrantEnabled() && queryVector != null) {
-            List<String> qdrantMatches = searchFromQdrant(queryVector, actualTopK);
+            List<KnowledgeHit> qdrantMatches = searchHitsFromQdrant(queryVector, actualTopK);
             if (!qdrantMatches.isEmpty()) {
                 return qdrantMatches;
             }
         }
-        if (localKnowledge.isEmpty()) {
-            return Collections.emptyList();
-        }
-        if (queryVector == null) {
-            return topLocalTexts(actualTopK);
+        synchronized (localKnowledge) {
+            if (localKnowledge.isEmpty()) {
+                return List.of();
+            }
+            if (queryVector == null) {
+                return topLocalHits(actualTopK);
+            }
         }
         List<ScoredText> scored = new ArrayList<>(localVectors.size());
         for (Map.Entry<String, float[]> entry : localVectors.entrySet()) {
@@ -98,21 +152,80 @@ public class InspectionKnowledgeService {
             scored.add(new ScoredText(entry.getKey(), cosineSimilarity(queryVector, vector)));
         }
         scored.sort((a, b) -> Double.compare(b.score, a.score));
-        List<String> result = new ArrayList<>();
+        List<KnowledgeHit> result = new ArrayList<>();
         for (ScoredText item : scored) {
             String text = findLocalTextById(item.id);
             if (text == null) {
                 continue;
             }
-            result.add(text);
+            result.add(hitOf(item.id, text, item.score));
             if (result.size() >= actualTopK) {
                 break;
             }
         }
         if (result.isEmpty()) {
-            return topLocalTexts(actualTopK);
+            synchronized (localKnowledge) {
+                return topLocalHits(actualTopK);
+            }
         }
         return result;
+    }
+
+    public List<String> searchKnowledge(String question, int topK) {
+        List<String> texts = new ArrayList<>();
+        for (KnowledgeHit hit : searchHits(question, topK)) {
+            if (StringUtils.hasText(hit.getText())) {
+                texts.add(hit.getText());
+            }
+        }
+        return texts;
+    }
+
+    private int addKnowledgeLocked(List<String> docs, StoredDocument document) {
+        if (docs == null || docs.isEmpty()) {
+            return 0;
+        }
+        int stored = 0;
+        for (String text : docs) {
+            if (!StringUtils.hasText(text)) {
+                continue;
+            }
+            String id = UUID.randomUUID().toString();
+            localKnowledge.add(text);
+            localTextById.put(id, text);
+            if (document != null) {
+                document.chunkIds.add(id);
+                chunkToDoc.put(id, document.id);
+                if (!StringUtils.hasText(document.preview)) {
+                    document.preview = previewOf(text);
+                }
+            }
+            float[] vector = embedOrNull(text);
+            if (vector != null) {
+                localVectors.put(id, vector);
+            }
+            if (isQdrantEnabled() && vector != null) {
+                upsertQdrantPoint(id, text, vector, document);
+            }
+            stored++;
+        }
+        return stored;
+    }
+
+    private boolean removeDocumentLocked(String docId) {
+        StoredDocument document = documents.remove(docId);
+        if (document == null) {
+            return false;
+        }
+        for (String chunkId : document.chunkIds) {
+            String text = localTextById.remove(chunkId);
+            localVectors.remove(chunkId);
+            chunkToDoc.remove(chunkId);
+            if (text != null) {
+                localKnowledge.remove(text);
+            }
+        }
+        return true;
     }
 
     public String getProviderSummary() {
@@ -142,9 +255,9 @@ public class InspectionKnowledgeService {
         return "qdrant".equalsIgnoreCase(properties.getVectorProvider());
     }
 
-    private void upsertQdrantPoint(String id, String text, float[] vector) {
+    private void upsertQdrantPoint(String id, String text, float[] vector, StoredDocument document) {
         AgentProperties.Qdrant cfg = properties.getQdrant();
-        if (cfg == null || !StringUtils.hasText(cfg.getHost()) || !StringUtils.hasText(cfg.getCollectionName())) {
+        if (restClient == null || cfg == null || !StringUtils.hasText(cfg.getHost()) || !StringUtils.hasText(cfg.getCollectionName())) {
             return;
         }
         ensureQdrantCollection(cfg, vector.length);
@@ -155,6 +268,12 @@ public class InspectionKnowledgeService {
         Map<String, Object> payload = new HashMap<>();
         payload.put("text", text);
         payload.put("batchId", activeBatchId);
+        if (document != null) {
+            payload.put("docId", document.id);
+            payload.put("title", document.title);
+            payload.put("category", document.category);
+            payload.put("source", document.source);
+        }
         point.put("payload", payload);
         Map<String, Object> body = new HashMap<>();
         body.put("points", List.of(point));
@@ -198,33 +317,66 @@ public class InspectionKnowledgeService {
     }
 
     private Map<String, Object> batchFilter(String clause, String batchId) {
-        Map<String, Object> match = new HashMap<>();
-        match.put("value", batchId);
-        Map<String, Object> condition = new HashMap<>();
-        condition.put("key", "batchId");
-        condition.put("match", match);
+        return matchFilter(clause, "batchId", batchId);
+    }
+
+    private Map<String, Object> matchFilter(String clause, String key, String value) {
         Map<String, Object> filter = new HashMap<>();
-        filter.put(clause, List.of(condition));
+        filter.put(clause, List.of(matchCondition(key, value)));
         return filter;
     }
 
-    List<String> searchFromQdrant(float[] queryVector, int limit) {
+    private Map<String, Object> matchCondition(String key, String value) {
+        Map<String, Object> match = new HashMap<>();
+        match.put("value", value);
+        Map<String, Object> condition = new HashMap<>();
+        condition.put("key", key);
+        condition.put("match", match);
+        return condition;
+    }
+
+    private void deleteQdrant(Map<String, Object> filter) {
         AgentProperties.Qdrant cfg = properties.getQdrant();
-        if (cfg == null || !StringUtils.hasText(cfg.getHost()) || !StringUtils.hasText(cfg.getCollectionName())) {
-            return Collections.emptyList();
+        if (!isQdrantEnabled() || restClient == null || cfg == null || !StringUtils.hasText(cfg.getHost()) || !StringUtils.hasText(cfg.getCollectionName())) {
+            return;
+        }
+        String url = qdrantBaseUrl(cfg) + "/collections/" + cfg.getCollectionName() + "/points/delete";
+        Map<String, Object> body = new HashMap<>();
+        body.put("filter", filter);
+        try {
+            postJson(url, body, qdrantHeaders(cfg));
+        } catch (Exception ex) {
+            log.warn("Qdrant delete points failed, keep memory search: {}", ex.getMessage());
+        }
+    }
+
+    List<String> searchFromQdrant(float[] queryVector, int limit) {
+        List<String> docs = new ArrayList<>();
+        for (KnowledgeHit hit : searchHitsFromQdrant(queryVector, limit)) {
+            if (StringUtils.hasText(hit.getText())) {
+                docs.add(hit.getText());
+            }
+        }
+        return docs;
+    }
+
+    private List<KnowledgeHit> searchHitsFromQdrant(float[] queryVector, int limit) {
+        AgentProperties.Qdrant cfg = properties.getQdrant();
+        if (restClient == null || cfg == null || !StringUtils.hasText(cfg.getHost()) || !StringUtils.hasText(cfg.getCollectionName())) {
+            return List.of();
         }
         String url = qdrantBaseUrl(cfg) + "/collections/" + cfg.getCollectionName() + "/points/search";
         Map<String, Object> body = qdrantSearchBody(queryVector, limit);
         try {
             Map<String, Object> response = postJson(url, body, qdrantHeaders(cfg));
             if (response == null) {
-                return Collections.emptyList();
+                return List.of();
             }
             Object result = response.get("result");
             if (!(result instanceof List<?> points)) {
-                return Collections.emptyList();
+                return List.of();
             }
-            List<String> docs = new ArrayList<>();
+            List<KnowledgeHit> hits = new ArrayList<>();
             for (Object item : points) {
                 if (!(item instanceof Map<?, ?> pointMap)) {
                     continue;
@@ -234,14 +386,24 @@ public class InspectionKnowledgeService {
                     continue;
                 }
                 Object text = payload.get("text");
-                if (text != null && StringUtils.hasText(String.valueOf(text))) {
-                    docs.add(String.valueOf(text));
+                if (text == null || !StringUtils.hasText(String.valueOf(text))) {
+                    continue;
                 }
+                KnowledgeHit hit = new KnowledgeHit();
+                hit.setText(String.valueOf(text));
+                hit.setScore(pointMap.get("score") instanceof Number number ? number.doubleValue() : 0d);
+                if (payload.get("docId") != null) {
+                    hit.setDocId(String.valueOf(payload.get("docId")));
+                }
+                if (payload.get("title") != null) {
+                    hit.setTitle(String.valueOf(payload.get("title")));
+                }
+                hits.add(hit);
             }
-            return docs;
+            return hits;
         } catch (Exception ex) {
             log.warn("Qdrant search failed, fallback local search: {}", ex.getMessage());
-            return Collections.emptyList();
+            return List.of();
         }
     }
 
@@ -292,17 +454,59 @@ public class InspectionKnowledgeService {
         return protocol + "://" + cfg.getHost().trim() + ":" + cfg.getPort();
     }
 
-    private List<String> topLocalTexts(int limit) {
-        List<String> result = new ArrayList<>();
-        synchronized (localKnowledge) {
-            for (String text : localKnowledge) {
-                result.add(text);
-                if (result.size() >= limit) {
-                    break;
-                }
+    private List<KnowledgeHit> topLocalHits(int limit) {
+        List<KnowledgeHit> result = new ArrayList<>();
+        for (String text : localKnowledge) {
+            result.add(hitOf(chunkIdOf(text), text, 0d));
+            if (result.size() >= limit) {
+                break;
             }
         }
         return result;
+    }
+
+    private KnowledgeHit hitOf(String chunkId, String text, double score) {
+        KnowledgeHit hit = new KnowledgeHit();
+        hit.setText(text);
+        hit.setScore(score);
+        String docId = chunkId == null ? null : chunkToDoc.get(chunkId);
+        hit.setDocId(docId);
+        StoredDocument document = docId == null ? null : documents.get(docId);
+        if (document != null) {
+            hit.setTitle(document.title);
+        }
+        return hit;
+    }
+
+    private String chunkIdOf(String text) {
+        for (Map.Entry<String, String> entry : localTextById.entrySet()) {
+            if (text.equals(entry.getValue())) {
+                return entry.getKey();
+            }
+        }
+        return null;
+    }
+
+    private String previewOf(String text) {
+        StringBuilder body = new StringBuilder();
+        for (String line : text.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("来源:") || trimmed.startsWith("段落序号:")) {
+                continue;
+            }
+            if (body.length() > 0) {
+                body.append(' ');
+            }
+            body.append(trimmed);
+            if (body.length() >= 120) {
+                break;
+            }
+        }
+        String value = body.toString().trim();
+        if (value.length() > 120) {
+            return value.substring(0, 120);
+        }
+        return value.isEmpty() ? text : value;
     }
 
     private String findLocalTextById(String id) {
@@ -335,6 +539,28 @@ public class InspectionKnowledgeService {
         private ScoredText(String id, double score) {
             this.id = id;
             this.score = score;
+        }
+    }
+
+    private static final class StoredDocument {
+        private String id;
+        private String title;
+        private String category;
+        private String source;
+        private long createdAt;
+        private String preview;
+        private final List<String> chunkIds = new ArrayList<>();
+
+        private KnowledgeDocument toView() {
+            KnowledgeDocument view = new KnowledgeDocument();
+            view.setId(id);
+            view.setTitle(title);
+            view.setCategory(category);
+            view.setSource(source);
+            view.setChunkCount(chunkIds.size());
+            view.setCreatedAt(createdAt);
+            view.setPreview(preview);
+            return view;
         }
     }
 }

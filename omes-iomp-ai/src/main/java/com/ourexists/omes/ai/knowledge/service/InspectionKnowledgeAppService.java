@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ourexists.omes.ai.web.BusinessException;
 import com.ourexists.omes.ai.config.AgentProperties;
 import com.ourexists.omes.ai.knowledge.model.InspectionReportRequest;
+import com.ourexists.omes.ai.knowledge.model.KnowledgeAnswer;
+import com.ourexists.omes.ai.knowledge.model.KnowledgeDocument;
+import com.ourexists.omes.ai.knowledge.model.KnowledgeHit;
 import com.ourexists.omes.ai.knowledge.model.KnowledgeIngestRequest;
 import com.ourexists.omes.ai.knowledge.model.InspectRecordDto;
 import com.ourexists.omes.ai.knowledge.model.InspectRecordItemDto;
@@ -47,34 +50,74 @@ public class InspectionKnowledgeAppService {
         request.setDays(7);
         request.setIncludeOnlyAbnormal(false);
         List<InspectRecordDto> records = recordQueryService.listRecords(request);
-        List<String> docs = toKnowledgeDocuments(records);
-        knowledgeStoreService.replaceKnowledge(docs);
-        return docs.size();
+        knowledgeStoreService.clearInspectionKnowledge();
+        if (records == null || records.isEmpty()) {
+            return 0;
+        }
+        int indexed = 0;
+        for (InspectRecordDto record : records) {
+            if (record == null) {
+                continue;
+            }
+            String text = toRecordText(record);
+            if (text.isBlank()) {
+                continue;
+            }
+            knowledgeStoreService.addDocument(recordTitle(record), "inspection", "inspection", List.of(text));
+            indexed++;
+        }
+        return indexed;
     }
 
     public int ingestKnowledge(KnowledgeIngestRequest request) {
         List<String> docs = toKnowledgeDocuments(request);
-        return knowledgeStoreService.addKnowledge(docs);
+        if (docs.isEmpty()) {
+            throw new BusinessException("没有可入库的内容");
+        }
+        knowledgeStoreService.addDocument(documentTitle(request, docs.get(0)), categoryOf(request), "manual", docs);
+        return docs.size();
     }
 
-    public String askKnowledge(String question, Integer topK) {
+    public List<KnowledgeDocument> listDocuments() {
+        return knowledgeStoreService.listDocuments();
+    }
+
+    public boolean deleteDocument(String docId) {
+        return knowledgeStoreService.deleteDocument(docId);
+    }
+
+    public KnowledgeAnswer askKnowledge(String question, Integer topK) {
         int actualTopK = topK == null || topK <= 0 ? properties.getTopK() : topK;
-        List<String> contexts = searchKnowledge(question, actualTopK);
-        if (contexts.isEmpty()) {
-            return "知识库暂无可匹配案例，请先执行“重建知识库”或扩大巡检记录采集范围。";
+        List<KnowledgeHit> hits = knowledgeStoreService.searchHits(question, actualTopK);
+        KnowledgeAnswer result = new KnowledgeAnswer();
+        result.setReferences(hits);
+        if (hits.isEmpty()) {
+            result.setAnswer("知识库暂无可匹配内容。可以先写入资料，或从巡检记录同步。");
+            return result;
         }
-        String contextText = String.join("\n---\n", contexts);
-        String prompt = "你是制造业运维专家。结合以下巡检案例知识回答问题，要求步骤清晰、可执行。\n\n问题："
-                + question + "\n\n知识上下文：\n" + contextText;
+        StringBuilder context = new StringBuilder();
+        int index = 1;
+        for (KnowledgeHit hit : hits) {
+            context.append('[').append(index++).append("] ");
+            if (hit.getTitle() != null && !hit.getTitle().isBlank()) {
+                context.append(hit.getTitle()).append('\n');
+            }
+            context.append(hit.getText() == null ? "" : hit.getText()).append("\n---\n");
+        }
+        String prompt = "你是制造业设备点检与运维专家。只根据下面的知识片段回答，步骤要能在现场执行。知识不够时直接说明，不要编造案例。\n\n问题："
+                + question + "\n\n知识片段：\n" + context;
         try {
             ChatResponse response = chatModel.call(new Prompt(prompt));
             if (response == null || response.getResult() == null || response.getResult().getOutput() == null) {
-                return "";
+                result.setAnswer("");
+                return result;
             }
             String text = response.getResult().getOutput().getText();
-            return text == null ? "" : text;
+            result.setAnswer(text == null ? "" : text);
+            return result;
         } catch (Exception ex) {
-            return "【LLM调用失败，返回规则摘要】\n" + prompt;
+            result.setAnswer("模型暂不可用，请先查看命中的知识片段。");
+            return result;
         }
     }
 
@@ -83,34 +126,81 @@ public class InspectionKnowledgeAppService {
         return knowledgeStoreService.searchKnowledge(question, actualTopK);
     }
 
-    public String providerSummary() {
-        return knowledgeStoreService.getProviderSummary();
+    private String toRecordText(InspectRecordDto record) {
+        StringBuilder text = new StringBuilder();
+        text.append("设备: ").append(recordTitle(record)).append('\n')
+                .append("巡检时间: ").append(formatTime(record.getRecordTime())).append('\n')
+                .append("分值: ").append(record.getScore() == null ? "-" : record.getScore()).append('\n');
+        if (record.getItems() != null) {
+            for (InspectRecordItemDto item : record.getItems()) {
+                if (item == null) {
+                    continue;
+                }
+                text.append("- 项目: ").append(item.getItemName())
+                        .append(", 结果: ").append(item.getResultDesc())
+                        .append(", 备注: ").append(item.getRemark())
+                        .append('\n');
+            }
+        }
+        return text.toString();
     }
 
-    private List<String> toKnowledgeDocuments(List<InspectRecordDto> records) {
-        if (records == null || records.isEmpty()) {
-            return Collections.emptyList();
+    private String recordTitle(InspectRecordDto record) {
+        String name = record.getEquipName() == null ? "" : record.getEquipName().trim();
+        String code = record.getEquipSelfCode() == null ? "" : record.getEquipSelfCode().trim();
+        String title;
+        if (!name.isEmpty() && !code.isEmpty()) {
+            title = name + " " + code;
+        } else if (!name.isEmpty()) {
+            title = name;
+        } else if (!code.isEmpty()) {
+            title = code;
+        } else {
+            title = "巡检记录";
         }
-        List<String> docs = new ArrayList<>();
-        for (InspectRecordDto record : records) {
-            StringBuilder text = new StringBuilder();
-            text.append("设备: ").append(record.getEquipName()).append(" (").append(record.getEquipSelfCode()).append(")\n")
-                    .append("巡检时间: ").append(formatTime(record.getRecordTime())).append('\n')
-                    .append("分值: ").append(record.getScore()).append('\n');
-            if (record.getItems() != null) {
-                for (InspectRecordItemDto item : record.getItems()) {
-                    if (item == null) {
-                        continue;
-                    }
-                    text.append("- 项目: ").append(item.getItemName())
-                            .append(", 结果: ").append(item.getResultDesc())
-                            .append(", 备注: ").append(item.getRemark())
-                            .append('\n');
-                }
+        return title.length() > 80 ? title.substring(0, 80) : title;
+    }
+
+    private String documentTitle(KnowledgeIngestRequest request, String firstChunk) {
+        if (request != null && request.getSourceName() != null && !request.getSourceName().isBlank()) {
+            String title = request.getSourceName().trim();
+            return title.length() > 80 ? title.substring(0, 80) : title;
+        }
+        String line = firstLine(firstChunk);
+        if (line.isEmpty()) {
+            return "未命名资料";
+        }
+        return line.length() > 40 ? line.substring(0, 40) : line;
+    }
+
+    private String categoryOf(KnowledgeIngestRequest request) {
+        if (request == null || request.getCategory() == null || request.getCategory().isBlank()) {
+            return "guide";
+        }
+        String category = request.getCategory().trim().toLowerCase();
+        if ("fault".equals(category) || "standard".equals(category) || "guide".equals(category)
+                || "asset".equals(category) || "inspection".equals(category)) {
+            return category;
+        }
+        return "guide";
+    }
+
+    private String firstLine(String text) {
+        if (text == null) {
+            return "";
+        }
+        for (String line : text.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("来源:") || trimmed.startsWith("段落序号:")) {
+                continue;
             }
-            docs.add(text.toString());
+            return trimmed;
         }
-        return docs;
+        return "";
+    }
+
+    public String providerSummary() {
+        return knowledgeStoreService.getProviderSummary();
     }
 
     private List<String> toKnowledgeDocuments(KnowledgeIngestRequest request) {
