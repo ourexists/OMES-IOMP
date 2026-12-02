@@ -90,7 +90,7 @@ omes:
   gateway:
     enabled: ${OMES_GATEWAY_ENABLED:true}
     admin-url: ${OMES_ADMIN_URL:http://127.0.0.1:10010}
-    ai-url: ${OMES_AI_URL:http://127.0.0.1:10011}
+    ai-url: ${OMES_AI_URL:http://127.0.0.1:10012}
   internal:
     service-key: ${OMES_INTERNAL_SERVICE_KEY:d41ab5d5775f90e753d2cba0b3099e6523c285864e64a2ac6c46cbdcdb216091}
   auth-rate-limit:

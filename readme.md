@@ -76,6 +76,8 @@
 
 [AI 服务](omes-iomp-ai/README.md) 独立部署，默认端口 `10011`。对话先按问题路由到一个只读执行器：设备、告警、巡检、场景、健康、生产订单、产线原料、消息同步或知识库。巡检知识库提供重建索引、入库和问答，默认向量库为 Qdrant，集合名 `omes_inspection_kb`。模型供应商支持 OpenAI、DeepSeek、通义、以及需自行配置兼容端点的 Anthropic 和 Gemini。浏览器经 SAS 访问 `/inspection/ai/**`，由网关转到 AI 服务（`OMES_AI_URL`，默认 `http://127.0.0.1:10011`）。管理端菜单为「AI对话」和「AI知识库」。
 
+[LangGraph 对照服务](omes-iomp-ai-langgraph/README.md) 用 Python 实现同一套接口，默认端口 `10012`。Java 服务保留。对比时把 `OMES_AI_URL` 指到其中一个地址。
+
 ## 进程与端口
 
 | 进程 | 主类 | 默认端口 | 何时需要 |
@@ -85,6 +87,7 @@
 | 管理端开发服务器 | — | 5173 | 本地页面 |
 | 移动端 H5 | — | 9990 | 本地 H5 |
 | `omes-iomp-ai` | `com.ourexists.omes.App` | 10011 | 使用代理编排或知识库时 |
+| `omes-iomp-ai-langgraph` | `app.main:create_app` | 10012 | 与 Java AI 做同一接口的能力对比 |
 | Flink Web UI（Compose 映射） | — | 10018 | 集群模式查看作业 |
 
 SAS 校验令牌后把业务 API 转发到 Admin，把 `/inspection/ai/**` 转发到 AI 服务，不托管前端静态页。令牌存在 Redis。Admin 信任网关带入的身份，两边的 `OMES_INTERNAL_SERVICE_KEY` 保持一致。登录使用验证码滑块，客户端为 `mes`。
@@ -112,6 +115,7 @@ SAS 校验令牌后把业务 API 转发到 Admin，把 `/inspection/ai/**` 转�
 | `omes-iomp-web-admin` | Vue 管理端，Maven 不编译前端 |
 | `omes-iomp-app` | uni-app x 移动端 |
 | `omes-iomp-ai` | 代理编排与知识库 |
+| `omes-iomp-ai-langgraph` | 同一套 AI 接口的 Python + LangGraph 对照，不进 Maven |
 
 ## 环境与构建
 

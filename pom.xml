@@ -34,7 +34,6 @@
     </licenses>
     <modules>
         <module>omes-iomp-app</module>
-        <module>omes-iomp-ai</module>
         <module>omes-iomp-device</module>
         <module>omes-iomp-inspection</module>
         <module>omes-iomp-line</module>

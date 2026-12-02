@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpOutlined, CommentOutlined, DeleteOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { XMarkdown } from '@ant-design-x-vue/x-markdown'
@@ -9,7 +9,7 @@ import {
   deleteAiSession,
   fetchAiMessages,
   fetchAiSessions,
-  sendAiChat,
+  streamAiChat,
   type AiMessage,
   type AiSession,
 } from '@/api/ai'
@@ -23,6 +23,12 @@ const pending = ref('')
 const loading = ref(false)
 const sending = ref(false)
 const creating = ref(false)
+const liveThought = ref('')
+const liveAnswer = ref('')
+const phase = ref<'thinking' | 'tool'>('thinking')
+const elapsed = ref(1)
+let clock = 0
+let startedAt = 0
 const listRef = ref<HTMLElement | null>(null)
 const composerRef = ref<HTMLTextAreaElement | null>(null)
 
@@ -42,27 +48,79 @@ const blocks = computed(() => {
     | { id: string; kind: 'thought'; notes: { id: string; role: string; content: string }[] }
   > = []
   let notes: { id: string; role: string; content: string }[] = []
-  const flush = () => {
-    if (!notes.length) {
+  const flush = (answer: string) => {
+    const chunks: string[] = []
+    for (const note of notes) {
+      const spoken = readSpoken(note.content)
+      chunks.push(...spoken.thoughts)
+      if (spoken.answer) {
+        chunks.push(spoken.answer)
+      }
+    }
+    const kept = keepThought(chunks, answer)
+    const seed = notes[0]?.id || 'thought'
+    notes = []
+    if (!kept.length) {
       return
     }
-    rows.push({ id: `thought-${notes[0].id}`, kind: 'thought', notes })
-    notes = []
+    rows.push({
+      id: `thought-${seed}`,
+      kind: 'thought',
+      notes: kept.map((content, index) => ({ id: `${seed}-${index}`, role: 'assistant-thought', content })),
+    })
   }
   for (const item of thread.value) {
     if (isUser(item.role)) {
-      flush()
+      flush('')
       rows.push({ id: item.id, kind: 'user', content: item.content })
     } else if (isFinal(item.role)) {
-      flush()
-      rows.push({ id: item.id, kind: 'answer', content: item.content })
-    } else if (item.content) {
+      const spoken = readSpoken(item.content)
+      for (const bit of spoken.thoughts) {
+        notes.push({ id: `${item.id}-think`, role: 'assistant-thought', content: bit })
+      }
+      flush(spoken.answer)
+      if (spoken.answer) {
+        rows.push({ id: item.id, kind: 'answer', content: spoken.answer })
+      }
+    } else if (item.role === 'assistant-thought' && item.content) {
       notes.push({ id: item.id, role: item.role, content: item.content })
     }
   }
-  flush()
+  flush('')
   return rows
 })
+
+function plain(value: string) {
+  return value.replace(/\s+/g, '')
+}
+
+function readSpoken(content: string) {
+  const thoughts: string[] = []
+  const answer = content.replace(/<think>([\s\S]*?)<\/think>/gi, (_all, inner: string) => {
+    const text = String(inner).trim()
+    if (text) {
+      thoughts.push(text)
+    }
+    return ''
+  }).trim()
+  return { thoughts, answer }
+}
+
+function keepThought(chunks: string[], answer: string) {
+  const answerKey = plain(answer)
+  const kept: string[] = []
+  const keys: string[] = []
+  for (const chunk of chunks) {
+    const bit = chunk.trim()
+    const key = plain(bit)
+    if (!key || key === answerKey || keys.includes(key)) {
+      continue
+    }
+    kept.push(bit)
+    keys.push(key)
+  }
+  return kept
+}
 
 const centered = computed(() => thread.value.length === 0 && !sending.value)
 
@@ -150,13 +208,45 @@ async function onSend() {
   }
   draft.value = ''
   pending.value = text
+  liveThought.value = ''
+  liveAnswer.value = ''
+  phase.value = 'thinking'
+  startedAt = Date.now()
+  elapsed.value = 1
+  window.clearInterval(clock)
+  clock = window.setInterval(() => {
+    elapsed.value = Math.max(1, Math.floor((Date.now() - startedAt) / 1000))
+  }, 250)
   sending.value = true
   await scrollDown()
   try {
-    const response = await sendAiChat(text, activeId.value || undefined)
-    if (response.sessionId) {
-      activeId.value = response.sessionId
-    }
+    await streamAiChat(text, activeId.value || undefined, {
+      onSession: (sessionId) => {
+        if (sessionId) {
+          activeId.value = sessionId
+        }
+      },
+      onStatus: (next) => {
+        phase.value = next === 'tool' ? 'tool' : 'thinking'
+      },
+      onThought: (value) => {
+        liveThought.value = value
+        if (phase.value === 'tool') {
+          phase.value = 'thinking'
+        }
+        void scrollDown()
+      },
+      onAnswer: (value) => {
+        liveAnswer.value = value
+        phase.value = 'thinking'
+        void scrollDown()
+      },
+      onFinal: (finalAnswer, thought) => {
+        liveAnswer.value = finalAnswer
+        liveThought.value = thought
+        void scrollDown()
+      },
+    })
     pending.value = ''
     await loadSessions()
     await loadMessages()
@@ -164,6 +254,7 @@ async function onSend() {
     pending.value = ''
     draft.value = text
   } finally {
+    window.clearInterval(clock)
     sending.value = false
   }
 }
@@ -174,6 +265,8 @@ function onKeydown(event: KeyboardEvent) {
     void onSend()
   }
 }
+
+onUnmounted(() => window.clearInterval(clock))
 
 onMounted(async () => {
   loading.value = true
@@ -240,8 +333,28 @@ onMounted(async () => {
               <XMarkdown class-name="x-markdown-light" :content="item.content" open-links-in-new-tab />
             </article>
           </template>
-          <div v-if="sending" class="ai-chat__thinking">
-            <span /><span /><span />
+          <div v-if="sending" class="ai-chat__live">
+            <details class="ai-chat__thought" open>
+              <summary>
+                {{
+                  phase === 'tool'
+                    ? t('aiPage.lookingUp', { n: elapsed })
+                    : liveAnswer
+                      ? t('aiPage.thoughtFor', { n: elapsed })
+                      : t('aiPage.thinkingFor', { n: elapsed })
+                }}
+              </summary>
+              <div v-if="liveThought" class="ai-chat__note" :class="{ 'is-streaming': !liveAnswer }">
+                <XMarkdown class-name="x-markdown-light" :content="liveThought" open-links-in-new-tab />
+              </div>
+              <div v-else class="ai-chat__thinking">
+                <span /><span /><span />
+              </div>
+            </details>
+            <article v-if="liveAnswer" class="ai-chat__turn is-streaming">
+              <div class="ai-chat__who">{{ t('aiPage.assistant') }}</div>
+              <XMarkdown class-name="x-markdown-light" :content="liveAnswer" open-links-in-new-tab />
+            </article>
           </div>
         </div>
       </div>
@@ -520,10 +633,33 @@ onMounted(async () => {
   word-break: break-word;
 }
 
+.ai-chat__live {
+  margin-bottom: 8px;
+}
+
+.ai-chat__note.is-streaming :deep(.x-markdown)::after,
+.ai-chat__turn.is-streaming :deep(.x-markdown)::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: currentColor;
+  animation: ai-chat-caret 1s steps(1) infinite;
+}
+
+@keyframes ai-chat-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
 .ai-chat__thinking {
   display: flex;
   gap: 5px;
   height: 22px;
+  margin-top: 8px;
   align-items: center;
 }
 

@@ -118,7 +118,19 @@ public class AdminUpstreamProxyFilter extends OncePerRequestFilter {
         });
 
         try (InputStream in = upstream.body(); OutputStream out = response.getOutputStream()) {
-            in.transferTo(out);
+            String contentType = upstream.headers().firstValue("content-type").orElse("");
+            if (contentType.toLowerCase().contains("text/event-stream")) {
+                // shortcut: flush every read so token events are not held in the 8KB servlet buffer
+                byte[] buf = new byte[1024];
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    out.write(buf, 0, n);
+                    out.flush();
+                    response.flushBuffer();
+                }
+            } else {
+                in.transferTo(out);
+            }
         }
     }
 

@@ -130,8 +130,23 @@ export function resolveMenuIcon(icon?: string, index = 0): Component {
 }
 
 export function buildSidebarMenus(nodes: PermissionNode[] = []): SidebarMenuItem[] {
-  const visibleMenus = filterMenuTree(nodes)
-  return visibleMenus.map((node, index) => toSidebarMenuItem(node, index))
+  return withoutDockedAiChat(filterMenuTree(nodes)).map((node, index) => toSidebarMenuItem(node, index))
+}
+
+function withoutDockedAiChat(nodes: PermissionNode[]): PermissionNode[] {
+  const next: PermissionNode[] = []
+  for (const node of nodes) {
+    const children = node.children?.length ? withoutDockedAiChat(node.children) : []
+    const path = node.url ? resolvePermissionViewPath(node.url) : ''
+    if (path === '/view/ai_chat') {
+      continue
+    }
+    if (!path && children.length === 0 && node.children?.length) {
+      continue
+    }
+    next.push({ ...node, children })
+  }
+  return next
 }
 
 function toSidebarMenuItem(node: PermissionNode, index: number): SidebarMenuItem {

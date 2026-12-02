@@ -27,9 +27,11 @@ CREATE TABLE "public"."ai_agent_audit_log" (
   "action" varchar(64) COLLATE "pg_catalog"."default",
   "success_flag" int2 NOT NULL,
   "message" text COLLATE "pg_catalog"."default",
-  "created_at" timestamp(6) NOT NULL
+  "created_at" timestamp(6) NOT NULL,
+  CONSTRAINT "ai_agent_audit_log_pkey" PRIMARY KEY ("id")
 )
 ;
+CREATE INDEX "idx_ai_agent_audit_log_session" ON "public"."ai_agent_audit_log" USING btree ("session_id", "created_at");
 
 -- ----------------------------
 -- Table structure for ai_agent_chat_message
@@ -40,9 +42,11 @@ CREATE TABLE "public"."ai_agent_chat_message" (
   "session_id" varchar(64) COLLATE "pg_catalog"."default" NOT NULL,
   "role" varchar(64) COLLATE "pg_catalog"."default",
   "content" text COLLATE "pg_catalog"."default",
-  "created_at" timestamp(6) NOT NULL
+  "created_at" timestamp(6) NOT NULL,
+  CONSTRAINT "ai_agent_chat_message_pkey" PRIMARY KEY ("id")
 )
 ;
+CREATE INDEX "idx_ai_agent_chat_message_session" ON "public"."ai_agent_chat_message" USING btree ("session_id", "created_at");
 
 -- ----------------------------
 -- Table structure for ai_agent_chat_session
@@ -53,9 +57,11 @@ CREATE TABLE "public"."ai_agent_chat_session" (
   "title" varchar(255) COLLATE "pg_catalog"."default",
   "operator_id" varchar(128) COLLATE "pg_catalog"."default",
   "created_at" timestamp(6) NOT NULL,
-  "updated_at" timestamp(6) NOT NULL
+  "updated_at" timestamp(6) NOT NULL,
+  CONSTRAINT "ai_agent_chat_session_pkey" PRIMARY KEY ("session_id")
 )
 ;
+CREATE INDEX "idx_ai_agent_chat_session_operator" ON "public"."ai_agent_chat_session" USING btree ("operator_id", "updated_at");
 
 -- ----------------------------
 -- Table structure for oauth2_authorization

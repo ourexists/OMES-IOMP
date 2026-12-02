@@ -1,0 +1,202 @@
+import io
+import json
+import zipfile
+
+from langchain_core.messages import AIMessage, HumanMessage
+from fastapi.testclient import TestClient
+
+from app.chat import ChatService
+from app.config import Settings
+from app.context import pop, push
+from app.graph import Outcome
+from app.knowledge import KnowledgeBase
+from app.main import create_app
+from app.sessions import SessionStore
+
+
+class FakeOrchestrator:
+    def agent_ids(self):
+        return ["device-agent", "knowledge-agent"]
+
+    def run(self, messages):
+        return Outcome("device-agent", "先看数量", "在线 3 台")
+
+    def events(self, messages):
+        yield ("thought", "先看数量")
+        yield ("answer", "在线 3 台")
+        yield ("outcome", Outcome("device-agent", "先看数量", "在线 3 台"))
+
+
+def _app(tmp_path):
+    settings = Settings(
+        internal_key="test-key",
+        vector_provider="memory",
+        base_url="http://127.0.0.1:9/v1",
+        session_db=tmp_path / "sessions.db",
+        qdrant_host="127.0.0.1",
+        qdrant_port=9,
+    )
+    sessions = SessionStore(settings.session_db)
+    knowledge = KnowledgeBase(settings)
+    chat = ChatService(settings, sessions, FakeOrchestrator())
+    return create_app(settings, chat, knowledge), knowledge
+
+
+def test_openapi_lists_application_routes(tmp_path):
+    app, _knowledge = _app(tmp_path)
+    spec = TestClient(app).get("/openapi.json").json()
+    paths = spec["paths"]
+    assert paths["/inspection/ai/agent/multi-chat"]["post"]["summary"] == "多Agent对话（含自定义子Agent）"
+    assert paths["/inspection/ai/agent/multi-chat/stream"]["post"]["summary"] == "多Agent对话流式输出（SSE）"
+    assert paths["/inspection/ai/knowledge/ask"]["post"]["tags"] == ["AI巡检报告-知识库子模块"]
+    chat_schema = spec["components"]["schemas"]["ChatRequest"]["properties"]
+    assert "message" in chat_schema and "sessionId" in chat_schema
+
+
+def test_chat_session_and_stream(tmp_path):
+    app, _knowledge = _app(tmp_path)
+    client = TestClient(app)
+    denied = client.get("/inspection/ai/agent/multi-chat/config")
+    assert denied.status_code == 200
+    assert denied.json()["code"] == 405
+
+    headers = {"x-omes-internal-key": "test-key"}
+    created = client.post("/inspection/ai/agent/multi-chat/session/create", headers=headers, json={})
+    assert created.json()["data"]["sessionId"]
+    config = client.get("/inspection/ai/agent/multi-chat/config", headers=headers)
+    assert "device-agent" in config.json()["data"]["enabledAgents"]
+
+    user = headers | {"x-route-era-user": json.dumps({"userInfo": {"id": "u1"}})}
+    other = headers | {"x-route-era-user": json.dumps({"userInfo": {"id": "u2"}})}
+    reply = client.post(
+        "/inspection/ai/agent/multi-chat",
+        headers=user,
+        json={"message": "现在有几台设备在线？请统计全部设备不要把这句话当设备名"},
+    )
+    body = reply.json()
+    assert body["code"] == 200
+    assert body["data"]["finalAnswer"] == "在线 3 台"
+    assert body["data"]["usedAgents"] == ["device-agent"]
+    session_id = body["data"]["sessionId"]
+    listed = client.get("/inspection/ai/agent/multi-chat/session/list", headers=user).json()["data"]
+    assert listed[0]["title"].startswith("现在有几台设备在线")
+    assert client.get("/inspection/ai/agent/multi-chat/session/list", headers=other).json()["data"] == []
+    stolen = client.post(
+        "/inspection/ai/agent/multi-chat",
+        headers=other,
+        json={"message": "再问一次", "sessionId": session_id},
+    )
+    assert stolen.json()["msg"] == "无权访问该会话"
+
+    with client.stream(
+        "POST",
+        "/inspection/ai/agent/multi-chat/stream",
+        headers=user,
+        json={"message": "再看一次在线数", "sessionId": session_id},
+    ) as response:
+        raw = "".join(response.iter_text())
+    assert "event:answer" in raw
+    assert "在线 3 台" in raw
+    assert "event:done" in raw
+    messages = client.get(
+        "/inspection/ai/agent/multi-chat/session/messages",
+        headers=user,
+        params={"sessionId": session_id},
+    ).json()["data"]
+    assert [item["role"] for item in messages].count("assistant-final") == 2
+    client.post(
+        "/inspection/ai/agent/multi-chat/session/delete",
+        headers=user,
+        params={"sessionId": session_id},
+    )
+
+
+def test_knowledge_ingest_and_extract(tmp_path):
+    app, knowledge = _app(tmp_path)
+    client = TestClient(app)
+    headers = {"x-omes-internal-key": "test-key"}
+    saved = client.post(
+        "/inspection/ai/knowledge/ingest",
+        headers=headers,
+        json={"knowledgeType": "unstructured", "sourceName": "点检手册", "textContent": "先断电\n\n再挂牌"},
+    )
+    assert saved.json()["data"]["ingested"] == 2
+    docs = client.get("/inspection/ai/knowledge/documents", headers=headers).json()["data"]["documents"]
+    assert docs[0]["title"] == "点检手册"
+    answer = client.post(
+        "/inspection/ai/knowledge/ask",
+        headers=headers,
+        json={"question": "怎么点检"},
+    ).json()["data"]
+    assert answer["references"]
+    assert "断电" in answer["references"][0]["text"] or "挂牌" in answer["references"][0]["text"]
+
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("word/document.xml", "<w:p>轴承<w:tab/>间隙</w:p>")
+    extracted = client.post(
+        "/inspection/ai/knowledge/extract",
+        headers=headers,
+        files={"file": ("手册.docx", archive.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert extracted.json()["data"]["title"] == "手册"
+    assert "轴承" in extracted.json()["data"]["text"]
+    missing = client.post(
+        "/inspection/ai/knowledge/documents/delete",
+        headers=headers,
+        params={"docId": "missing"},
+    )
+    assert missing.json()["msg"] == "知识不存在"
+    assert knowledge.delete_document(docs[0]["id"])
+
+
+def test_history_matches_java_window(tmp_path):
+    settings = Settings(
+        internal_key="",
+        session_db=tmp_path / "s.db",
+        vector_provider="memory",
+        base_url="http://127.0.0.1:9/v1",
+    )
+    store = SessionStore(settings.session_db)
+    session_id = store.create_session("t", "u")
+    service = ChatService(settings, store, FakeOrchestrator())
+    try:
+        for index in range(4):
+            service.memory.append(session_id, [
+                HumanMessage(content=f"问{index}"),
+                AIMessage(content=f"答{index}"),
+            ])
+        service.memory.append(session_id, [HumanMessage(content="长" * 1600)])
+        history = service._history(session_id)
+        assert settings.memory_window_messages == 6
+        assert len(history) == 6
+        assert history[-1].content == "长" * 1500 + "…"
+        stored = service.memory.messages(session_id)[-1].content
+        assert stored == "长" * 1600
+    finally:
+        service.memory.delete(session_id)
+        service.memory.close()
+
+
+def test_chat_model_requests_the_java_context_size():
+    from app.main import build_chat_model
+
+    settings = Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:9/v1")
+    model = build_chat_model(settings)
+    assert model.extra_body["options"]["num_ctx"] == 16384
+
+
+def test_session_store_isolates_operators(tmp_path):
+    store = SessionStore(tmp_path / "s.db")
+    tokens = push({}, "u1")
+    try:
+        from app.chat import ChatService
+        from app.config import Settings
+
+        settings = Settings(internal_key="", session_db=tmp_path / "s.db", vector_provider="memory", base_url="http://127.0.0.1:9/v1")
+        service = ChatService(settings, store, FakeOrchestrator())
+        first = service.prepare({"message": "你好"})
+        assert store.get_session(first["sessionId"])["title"] == "你好"
+        service.memory.close()
+    finally:
+        pop(tokens)
