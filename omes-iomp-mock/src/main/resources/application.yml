@@ -1,0 +1,14 @@
+spring:
+  main:
+    web-application-type: none
+  application:
+    name: OMES-MOCK
+
+omes:
+  mock:
+    broker: ${OMES_MOCK_BROKER:tcp://127.0.0.1:1883}
+    topic: ${OMES_MOCK_TOPIC:omes/mock/equip}
+    username: ${OMES_MOCK_USERNAME:}
+    password: ${OMES_MOCK_PASSWORD:}
+    count: ${OMES_MOCK_COUNT:1000}
+    period-seconds: ${OMES_MOCK_PERIOD_SECONDS:10}

@@ -43,6 +43,8 @@ const view = computed<'ai' | 'service'>(() => {
 const runtimeUrl = copilotRuntimeUrl()
 const labels = computed<Partial<CopilotChatLabels>>(() => ({
   chatInputPlaceholder: t('aiPage.placeholder'),
+  chatInputToolbarAddButtonLabel: t('aiPage.addFile'),
+  attachmentRemoveButtonLabel: t('aiPage.removeFile'),
   chatInputToolbarSendButtonLabel: t('aiPage.send'),
   chatInputToolbarStopButtonLabel: t('aiPage.stop'),
   welcomeMessageText: t('aiPage.hello'),
@@ -66,6 +68,8 @@ const sessions = ref<AiSession[]>([])
 const panes = ref<string[]>([])
 const activeThreadId = ref('')
 const runningIds = ref<string[]>([])
+const startedIds = ref<string[]>([])
+const pendingTitles = ref<Record<string, string>>({})
 const showArchived = ref(false)
 const editingId = ref<string>()
 const draftTitle = ref('')
@@ -73,10 +77,14 @@ const draftTitle = ref('')
 const visibleSessions = computed(() => {
   if (showArchived.value) return sessions.value
   const known = new Set(sessions.value.map((item) => item.sessionId))
-  const drafts = panes.value
-    .filter((id) => !known.has(id))
-    .map((id) => ({ sessionId: id, title: t('aiPage.newChat') }))
-  return [...drafts, ...sessions.value]
+  const pending = panes.value
+    .filter((id) => startedIds.value.includes(id) && !known.has(id))
+    .map((id) => ({ sessionId: id, title: pendingTitles.value[id] || t('aiPage.newChat') }))
+  const listed = sessions.value.map((item) => ({
+    ...item,
+    title: shownTitle(item.sessionId, item.title),
+  }))
+  return [...pending, ...listed]
 })
 
 const panelStyle = computed(() => {
@@ -114,7 +122,14 @@ function latestUserMessage<T extends { role?: string }>(messages: T[]): T[] {
 async function loadSessions() {
   try {
     const rows = await fetchCopilotThreads(showArchived.value)
+    const listed = new Set(rows.map((item) => item.sessionId))
     sessions.value = rows.filter((item) => (showArchived.value ? item.archived : !item.archived))
+    startedIds.value = startedIds.value.filter((id) => !listed.has(id))
+    const nextTitles = { ...pendingTitles.value }
+    for (const row of rows) {
+      if (!isPlaceholderTitle(row.title)) delete nextTitles[row.sessionId]
+    }
+    pendingTitles.value = nextTitles
   } catch {
     sessions.value = []
   }
@@ -125,8 +140,40 @@ function ensurePane(threadId: string) {
   activeThreadId.value = threadId
 }
 
+function isBlank(threadId: string) {
+  return !saved(threadId) && !startedIds.value.includes(threadId)
+}
+
 function newChat() {
+  const blank = panes.value.find((id) => isBlank(id))
+  if (blank && blank === activeThreadId.value) return
+  if (blank) panes.value = panes.value.filter((id) => id !== blank)
   ensurePane(crypto.randomUUID())
+}
+
+function isPlaceholderTitle(title?: string) {
+  const name = (title || '').trim()
+  return !name || name === t('aiPage.newChat') || name === '新对话' || name === 'AI Multi-Agent Session'
+}
+
+function titleFromMessage(message: string) {
+  const normalized = message.replace(/\s+/g, ' ').trim()
+  if (!normalized) return ''
+  if (normalized.length <= 24) return normalized
+  return `${normalized.slice(0, 24)}...`
+}
+
+function shownTitle(sessionId: string, title?: string) {
+  const pending = pendingTitles.value[sessionId]
+  if (pending && isPlaceholderTitle(title)) return pending
+  return title || ''
+}
+
+function onSubmit(threadId: string, text: string) {
+  const title = titleFromMessage(typeof text === 'string' ? text : '')
+  if (title) pendingTitles.value = { ...pendingTitles.value, [threadId]: title }
+  if (!startedIds.value.includes(threadId)) startedIds.value = [...startedIds.value, threadId]
+  void loadSessions()
 }
 
 function pickSession(sessionId: string) {
@@ -135,14 +182,26 @@ function pickSession(sessionId: string) {
 
 function setRunning(threadId: string, value: boolean) {
   const has = runningIds.value.includes(threadId)
-  if (value && !has) runningIds.value = [...runningIds.value, threadId]
-  if (!value && has) runningIds.value = runningIds.value.filter((id) => id !== threadId)
+  if (value && !has) {
+    runningIds.value = [...runningIds.value, threadId]
+    void loadSessions()
+  }
+  if (!value && has) {
+    runningIds.value = runningIds.value.filter((id) => id !== threadId)
+    void loadSessions()
+  }
 }
 
 function closePane(threadId: string, replace = true) {
   const rest = panes.value.filter((id) => id !== threadId)
   panes.value = rest
   runningIds.value = runningIds.value.filter((id) => id !== threadId)
+  startedIds.value = startedIds.value.filter((id) => id !== threadId)
+  if (pendingTitles.value[threadId]) {
+    const nextTitles = { ...pendingTitles.value }
+    delete nextTitles[threadId]
+    pendingTitles.value = nextTitles
+  }
   if (activeThreadId.value !== threadId) return
   if (rest.length) {
     activeThreadId.value = rest[rest.length - 1]
@@ -170,8 +229,8 @@ function confirmDeleteSession(item: AiSession) {
 }
 
 async function removeSession(sessionId: string) {
-  if (!saved(sessionId)) {
-    closePane(sessionId, false)
+  if (!saved(sessionId) && !startedIds.value.includes(sessionId)) {
+    closePane(sessionId)
     return
   }
   try {
@@ -180,7 +239,7 @@ async function removeSession(sessionId: string) {
     message.error(t('aiPage.unavailable'))
     return
   }
-  closePane(sessionId, false)
+  closePane(sessionId)
   message.success(t('aiPage.deleted'))
   await loadSessions()
 }
@@ -216,7 +275,7 @@ function confirmArchive(item: AiSession) {
 }
 
 async function archiveSession(sessionId: string) {
-  if (!saved(sessionId)) {
+  if (!saved(sessionId) && !startedIds.value.includes(sessionId)) {
     closePane(sessionId)
     return
   }
@@ -551,7 +610,7 @@ onUnmounted(() => {
                 :thread-id="paneId"
                 :labels="labels"
                 @running="setRunning(paneId, $event)"
-                @submit-message="loadSessions"
+                @submit-message="onSubmit(paneId, $event)"
               />
             </div>
           </CopilotKitProvider>

@@ -4,7 +4,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 from app.config import Settings
 from app.errors import BusinessError
-from app.graph import Orchestrator, make_react, parse_agent_id
+from app.agents import Orchestrator, make_react, parse_agent_id
 from app.knowledge import KnowledgeBase
 from app.portal import PortalClient
 
@@ -112,6 +112,38 @@ def test_router_streams_thinking_before_the_id_is_chosen(tmp_path):
     assert events[-1][1].selected_agent_id == "device-agent"
     assert "先看设备" in events[-1][1].thought
     assert "先数" in events[-1][1].thought
+
+
+def test_context_summary_streams_as_thinking(tmp_path):
+    class SummaryThenAnswer:
+        def invoke(self, state):
+            return {"messages": list(state["messages"]) + [AIMessage(content="已为您生成柱状图")]}
+
+        def stream(self, state, stream_mode=None):
+            yield HumanMessage(
+                content="Here is a summary of the conversation to date:\n\n## SESSION INTENT\n\nChart.",
+                additional_kwargs={"lc_source": "summarization"},
+            )
+            yield AIMessage(content="已为您生成柱状图")
+
+    settings = Settings(
+        vector_provider="memory",
+        base_url="http://127.0.0.1:9/v1",
+        internal_key="",
+        session_db=tmp_path / "sessions.db",
+    )
+    orchestrator = Orchestrator(
+        ScriptModel("device-agent"),
+        PortalClient("http://127.0.0.1:9"),
+        KnowledgeBase(settings),
+        settings.portal_tsv,
+        react_factory=lambda model, tools, prompt: SummaryThenAnswer(),
+    )
+    events = list(orchestrator.events([HumanMessage(content="做成柱状图")]))
+    assert ("answer", "已为您生成柱状图") in events
+    assert any(kind == "thought" and "SESSION INTENT" in payload for kind, payload in events)
+    assert "summary of the conversation" not in events[-1][1].final_answer
+    assert "SESSION INTENT" in events[-1][1].thought
 
 
 def test_router_graph_runs_the_selected_agent(tmp_path):

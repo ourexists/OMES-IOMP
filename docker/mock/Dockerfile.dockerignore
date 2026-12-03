@@ -1,0 +1,4 @@
+**
+!omes-iomp-mock/
+!omes-iomp-mock/target/
+!omes-iomp-mock/target/*.jar

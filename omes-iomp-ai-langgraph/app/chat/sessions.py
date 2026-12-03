@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import threading
 import uuid
@@ -35,6 +36,31 @@ class SessionStore:
                 created_at TEXT,
                 updated_at TEXT,
                 archived INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS analysis_context (
+                session_id TEXT PRIMARY KEY,
+                filters_json TEXT,
+                dataset_id TEXT,
+                scope_label TEXT,
+                updated_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS dataset (
+                dataset_id TEXT PRIMARY KEY,
+                session_id TEXT,
+                operator_id TEXT,
+                path TEXT,
+                row_count INTEGER,
+                created_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS file_object (
+                file_id TEXT PRIMARY KEY,
+                session_id TEXT,
+                operator_id TEXT,
+                name TEXT,
+                format TEXT,
+                size INTEGER,
+                path TEXT,
+                created_at TEXT
             );
             """
         )
@@ -97,9 +123,85 @@ class SessionStore:
 
     def delete_session(self, session_id: str) -> bool:
         with self._lock:
+            paths = [
+                row[0]
+                for row in self._conn.execute(
+                    "SELECT path FROM file_object WHERE session_id = ? UNION ALL SELECT path FROM dataset WHERE session_id = ?",
+                    (session_id, session_id),
+                )
+            ]
+            self._conn.execute("DELETE FROM file_object WHERE session_id = ?", (session_id,))
+            self._conn.execute("DELETE FROM dataset WHERE session_id = ?", (session_id,))
+            self._conn.execute("DELETE FROM analysis_context WHERE session_id = ?", (session_id,))
             cursor = self._conn.execute("DELETE FROM session WHERE session_id = ?", (session_id,))
             self._conn.commit()
-            return cursor.rowcount > 0
+            removed = cursor.rowcount > 0
+        for path in paths:
+            _unlink(path)
+        return removed
+
+    def analysis_of(self, session_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT filters_json, dataset_id, scope_label FROM analysis_context WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            filters = json.loads(row["filters_json"] or "{}")
+        except json.JSONDecodeError:
+            filters = {}
+        if not isinstance(filters, dict):
+            filters = {}
+        filters["dataset_id"] = row["dataset_id"]
+        filters["scope_label"] = row["scope_label"]
+        return filters
+
+    def save_analysis(self, session_id: str, filters: dict, dataset_id: str, scope_label: str) -> None:
+        now = now_text()
+        payload = json.dumps(filters, ensure_ascii=False)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO analysis_context (session_id, filters_json, dataset_id, scope_label, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    filters_json = excluded.filters_json,
+                    dataset_id = excluded.dataset_id,
+                    scope_label = excluded.scope_label,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, payload, dataset_id, scope_label, now),
+            )
+            self._conn.commit()
+
+    def save_dataset(self, dataset_id: str, session_id: str, operator_id: str, path: str, row_count: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO dataset (dataset_id, session_id, operator_id, path, row_count, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (dataset_id, session_id, operator_id, path, row_count, now_text()),
+            )
+            self._conn.commit()
+
+    def save_file(self, file_id: str, session_id: str, operator_id: str, name: str, fmt: str, size: int, path: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO file_object (file_id, session_id, operator_id, name, format, size, path, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (file_id, session_id, operator_id, name, fmt, size, path, now_text()),
+            )
+            self._conn.commit()
+
+    def file_for(self, file_id: str, operator_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM file_object WHERE file_id = ? AND operator_id = ?",
+                (file_id, operator_id),
+            ).fetchone()
+        return dict(row) if row else None
 
     def touch(self, session_id: str) -> None:
         with self._lock:
@@ -108,6 +210,15 @@ class SessionStore:
                 (now_text(), session_id),
             )
             self._conn.commit()
+
+
+def _unlink(path: str | None) -> None:
+    if not path:
+        return
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        return
 
 
 def _session(row: sqlite3.Row) -> dict:

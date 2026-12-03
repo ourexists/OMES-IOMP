@@ -1,4 +1,4 @@
-from app.speech import LiveSpeech, hide_thinker_names, thought_beside
+from app.agents.speech import LiveSpeech, hide_thinker_names, peel_context_summary, thought_beside
 
 
 def test_hide_agent_names():
@@ -6,6 +6,16 @@ def test_hide_agent_names():
     assert "agent" not in text.lower()
     assert "查到了" in text
     assert "（）" not in text
+
+
+def test_context_summary_peels_off_the_answer():
+    note, answer = peel_context_summary(
+        "Here is a summary of the conversation to date:\n\n## SESSION INTENT\n\nChart.\n已为您生成柱状图"
+    )
+    assert "SESSION INTENT" in note
+    assert "Here is a summary" not in note
+    assert answer == "已为您生成柱状图"
+    assert peel_context_summary("在线 3 台") == ("", "在线 3 台")
 
 
 def test_think_stream_and_snapshot():

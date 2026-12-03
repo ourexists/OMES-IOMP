@@ -3,7 +3,7 @@ from contextvars import ContextVar
 from urllib.parse import unquote
 
 portal_headers: ContextVar[dict] = ContextVar("portal_headers", default={})
-operator_id: ContextVar[str] = ContextVar("operator_id", default="anonymous")
+operator_id: ContextVar[str] = ContextVar("operator_id", default="")
 
 
 def capture_headers(headers) -> dict:
@@ -25,19 +25,18 @@ def operator_from_header(value: str | None) -> str | None:
         payload = json.loads(unquote(str(value).strip()))
         user = payload.get("userInfo") or {}
         ident = str(user.get("id") or "").strip()
-        if ident:
-            return ident
-        username = str(user.get("username") or "").strip()
-        return username or None
+        return ident or None
     except (json.JSONDecodeError, TypeError, AttributeError):
         return None
 
 
 def current_operator() -> str:
-    value = operator_id.get()
-    if value is None or not str(value).strip():
-        return "anonymous"
-    return str(value).strip()
+    from app.errors import BusinessError
+
+    value = str(operator_id.get() or "").strip()
+    if not value:
+        raise BusinessError("请先登录")
+    return value
 
 
 def current_platform() -> str:
@@ -50,7 +49,7 @@ def current_platform() -> str:
 def push(headers, operator: str | None):
     return (
         portal_headers.set(capture_headers(headers)),
-        operator_id.set(operator or "anonymous"),
+        operator_id.set(str(operator or "").strip()),
     )
 
 

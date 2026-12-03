@@ -4,10 +4,14 @@ import uuid
 
 from langchain_core.messages import AIMessage, HumanMessage, trim_messages
 
+from app.agents.graph import to_history
+from app.analysis import blocks_in, history_text, is_alarm_analysis, open_download, run as run_analysis
+from app.chat.sessions import SessionMemory, SessionStore, now_text
 from app.context import current_operator
 from app.errors import BusinessError
-from app.graph import to_history
-from app.sessions import SessionMemory, SessionStore, now_text
+
+FILE_MARK = "[文件 "
+FILE_TEXT_LIMIT = 8000
 
 
 class ChatService:
@@ -16,12 +20,13 @@ class ChatService:
         self.sessions = sessions
         self.memory = SessionMemory(settings.postgres_uri)
         self.orchestrator = orchestrator
+        self.portal = getattr(orchestrator, "portal", None)
 
     def chat(self, body: dict | None) -> dict:
         turn = self.prepare(body)
         history = self._history(turn["sessionId"])
         history.append(HumanMessage(content=turn["message"]))
-        outcome = self.orchestrator.run(history)
+        outcome = self._turn(turn, history)
         return self.finish(turn, outcome)
 
     def stream(self, body: dict | None):
@@ -30,7 +35,7 @@ class ChatService:
                 if kind == "session":
                     yield _sse("session", {"sessionId": payload})
                 elif kind == "status":
-                    yield _sse("status", {"phase": payload})
+                    yield _sse("status", payload if isinstance(payload, dict) else {"phase": payload})
                 elif kind == "thought":
                     yield _sse("thought", {"text": payload})
                 elif kind == "answer":
@@ -40,7 +45,10 @@ class ChatService:
                     replies = payload.get("nodeReplies") or []
                     if replies and replies[0].get("content"):
                         thought = replies[0]["content"]
-                    yield _sse("final", {"finalAnswer": payload.get("finalAnswer") or "", "thought": thought})
+                    final = {"finalAnswer": payload.get("finalAnswer") or "", "thought": thought}
+                    if payload.get("blocks"):
+                        final["blocks"] = payload["blocks"]
+                    yield _sse("final", final)
                     yield _sse("done", {"ok": True})
         except BusinessError as ex:
             yield _sse("error", {"message": str(ex)})
@@ -57,7 +65,13 @@ class ChatService:
         if not replace:
             history.append(HumanMessage(content=turn["message"]))
         outcome = None
-        source = self.orchestrator.events(history, selected) if selected else self.orchestrator.events(history)
+        if selected:
+            source = self.orchestrator.events(history, selected)
+        elif self._analyzes(turn):
+            yield ("status", {"phase": "tool", "node": "query", "message": "正在查询告警记录"})
+            source = self._analysis_events(turn)
+        else:
+            source = self.orchestrator.events(history)
         for kind, payload in source:
             if kind == "outcome":
                 outcome = payload
@@ -89,7 +103,12 @@ class ChatService:
         session = self.sessions.get_session(session_id)
         if session is None or not _same(session.get("operatorId"), current_operator()):
             return []
-        return self.memory.views(session_id)
+        rows = self.memory.views(session_id)
+        for row in rows:
+            found = blocks_in(row.get("content"))
+            if found:
+                row["blocks"] = found
+        return rows
 
     def delete_session(self, session_id: str | None) -> bool:
         if not session_id or not session_id.strip():
@@ -107,7 +126,10 @@ class ChatService:
         if body is None:
             raise BusinessError("请求体不能为空")
         message = str(body.get("message") or "").strip()
-        if not message:
+        file_text = str(body.get("fileText") or "").strip()
+        if len(file_text) > FILE_TEXT_LIMIT + 20:
+            raise BusinessError("附件内容超限")
+        if not message and not file_text:
             raise BusinessError("消息不能为空")
         limit = max(100, self.settings.max_message_length)
         if len(message) > limit:
@@ -119,7 +141,9 @@ class ChatService:
             session_id = self.create_session("新对话")
         else:
             session_id = str(session_id).strip()
-        self._auto_title(session_id, message)
+        self._auto_title(session_id, message or file_text.split("\n", 1)[0])
+        if file_text:
+            message = f"{message}\n\n{file_text}".strip() if message else file_text
         return {"sessionId": session_id, "message": message}
 
     def finish(self, turn: dict, outcome, replace: bool = False) -> dict:
@@ -131,6 +155,7 @@ class ChatService:
             "nodeReplies": [{"agentName": selected, "role": "assistant-thought", "content": thought}],
             "usedAgents": used,
             "sessionId": turn["sessionId"],
+            "blocks": list(getattr(outcome, "blocks", None) or []),
         }
         stamped = []
         if not replace:
@@ -144,6 +169,24 @@ class ChatService:
             self.memory.append(turn["sessionId"], stamped)
         self.sessions.touch(turn["sessionId"])
         return response
+
+    def open_file(self, file_id: str):
+        return open_download(self.sessions, file_id, current_operator())
+
+    def _analyzes(self, turn: dict) -> bool:
+        return is_alarm_analysis(turn["message"], self.sessions.analysis_of(turn["sessionId"]))
+
+    def _turn(self, turn: dict, history):
+        if self._analyzes(turn):
+            return run_analysis(self.portal, self.sessions, turn["sessionId"], current_operator(), turn["message"])
+        return self.orchestrator.run(history)
+
+    def _analysis_events(self, turn: dict):
+        outcome = run_analysis(self.portal, self.sessions, turn["sessionId"], current_operator(), turn["message"])
+        if outcome.thought:
+            yield ("thought", outcome.thought)
+        yield ("answer", outcome.final_answer)
+        yield ("outcome", outcome)
 
     def _matches_last_user(self, turn: dict) -> bool:
         last_user = ""
@@ -198,7 +241,7 @@ def _same(stored, current) -> bool:
 
 def _norm(operator) -> str:
     if operator is None or not str(operator).strip():
-        return "anonymous"
+        return ""
     return str(operator).strip()
 
 
@@ -215,9 +258,11 @@ def _stamped(message, role: str):
 
 def _clipped(row: dict) -> dict:
     """History sent to the model, not the copy shown in the chat."""
-    content = (row.get("content") or "").strip()
-    if len(content) > 1500:
-        content = content[:1500] + "…"
+    content = history_text((row.get("content") or "").strip())
+    # shortcut: a file turn keeps one excerpt; raise this when history is summarized instead of clipped
+    limit = FILE_TEXT_LIMIT + 20 if FILE_MARK in content else 1500
+    if len(content) > limit:
+        content = content[:limit] + "…"
     if content == row.get("content"):
         return row
     return {**row, "content": content}

@@ -1,11 +1,13 @@
 import io
 import json
 import re
+import sqlite3
 import threading
 import time
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from xml.sax.saxutils import unescape
 
 from langchain_core.documents import Document
@@ -46,8 +48,10 @@ def read_file(filename: str | None, data: bytes) -> str:
         text = _read_docx(data)
     elif extension == "pdf":
         text = _read_pdf(data)
+    elif extension in ("xlsx", "xlsm"):
+        text = _read_xlsx(data)
     else:
-        raise BusinessError("只支持 txt、md、csv、json、docx、pdf")
+        raise BusinessError("只支持 txt、md、csv、json、docx、pdf、xlsx")
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         raise BusinessError("文件里没有可入库的文字")
@@ -55,7 +59,7 @@ def read_file(filename: str | None, data: bytes) -> str:
 
 
 class KnowledgeBase:
-    """shortcut: document list lives in this process, same as the Java service; persist when the index must survive restart."""
+    """Document list is the knowledge_doc table in the session sqlite."""
 
     def __init__(self, settings: Settings, chat_model=None):
         self.settings = settings
@@ -63,7 +67,10 @@ class KnowledgeBase:
         self._lock = threading.Lock()
         self._docs: dict[str, dict] = {}
         self._plain: dict[str, Document] = {}
+        self._indexed: set[str] = set()
         self._store = None
+        self._db = _open_catalog(settings.session_db)
+        self._load_catalog()
 
     def provider_summary(self) -> str:
         if self.settings.vector_provider == "qdrant":
@@ -80,27 +87,39 @@ class KnowledgeBase:
         if not doc_id or not str(doc_id).strip():
             return False
         with self._lock:
-            doc = self._docs.pop(doc_id, None)
+            doc = self._docs.get(doc_id)
             if doc is None:
                 return False
-            for chunk_id in doc["chunkIds"]:
-                self._plain.pop(chunk_id, None)
             ids = list(doc["chunkIds"])
-        self._drop(ids)
+        try:
+            self._drop(ids, doc_id)
+        except Exception as ex:
+            raise BusinessError("向量删除失败") from ex
+        with self._lock:
+            current = self._docs.pop(doc_id, None)
+            if current is None:
+                return False
+            for chunk_id in current["chunkIds"]:
+                self._plain.pop(chunk_id, None)
+                self._indexed.discard(chunk_id)
+            self._forget_doc(doc_id)
         return True
 
-    def add_document(self, title: str, category: str, source: str, chunks: list[str]) -> dict | None:
+    def add_document(self, title: str, category: str, source: str, chunks: list[str], doc_id: str | None = None) -> dict | None:
         texts = [chunk.strip() for chunk in chunks if chunk and chunk.strip()]
         if not texts:
             return None
+        if doc_id:
+            self.delete_document(doc_id)
         doc = {
-            "id": str(uuid.uuid4()),
+            "id": doc_id or str(uuid.uuid4()),
             "title": (title or "").strip() or "未命名资料",
             "category": category or "guide",
             "source": source or "manual",
             "createdAt": _millis(),
             "preview": "",
             "chunkIds": [],
+            "chunks": texts,
         }
         documents = []
         for text in texts:
@@ -115,11 +134,14 @@ class KnowledgeBase:
             ))
         with self._lock:
             self._docs[doc["id"]] = doc
+            for item in documents:
+                self._plain[item.id] = item
+            self._save_doc(doc)
             view = self._view(doc)
         if not self._index(documents):
             with self._lock:
                 for item in documents:
-                    self._plain[item.id] = item
+                    self._indexed.discard(item.id)
         return view
 
     def clear_inspection(self) -> None:
@@ -131,6 +153,8 @@ class KnowledgeBase:
                 chunk_ids.extend(doc["chunkIds"])
                 for chunk_id in doc["chunkIds"]:
                     self._plain.pop(chunk_id, None)
+                    self._indexed.discard(chunk_id)
+                self._forget_doc(doc_id)
         self._drop(chunk_ids)
         if self.settings.vector_provider == "qdrant":
             self._drop_qdrant_source("inspection")
@@ -139,9 +163,11 @@ class KnowledgeBase:
         if question is None or not str(question).strip():
             return []
         limit = max(1, top_k)
-        found = self._search_store(question, limit)
-        if found:
-            return found
+        self._cover_plain()
+        if self._covered() or self.settings.vector_provider == "qdrant":
+            found = self._search_store(question, limit)
+            if found:
+                return found
         with self._lock:
             plain = list(self._plain.values())
         return [_hit(item, 0) for item in plain[:limit]]
@@ -159,7 +185,7 @@ class KnowledgeBase:
         return len(docs)
 
     def reindex(self, client, limit: int | None) -> int:
-        size = 50 if limit is None or limit <= 0 else limit
+        size = 50 if limit is None or limit <= 0 else min(int(limit), 50)
         end = datetime.now(timezone(timedelta(hours=8)))
         start = end - timedelta(days=7)
         body = {"page": 1, "pageSize": size, "recordTimeStart": start.strftime("%Y-%m-%d %H:%M:%S")}
@@ -168,14 +194,15 @@ class KnowledgeBase:
         records = data_of(response) or []
         if not isinstance(records, list):
             records = []
-        self.clear_inspection()
         indexed = 0
         for record in records:
             text = _record_text(record)
             if not text.strip():
                 continue
-            self.add_document(_record_title(record), "inspection", "inspection", [text])
-            indexed += 1
+            record_id = str(record.get("id") or "").strip() if isinstance(record, dict) else ""
+            doc_id = f"inspection:{record_id}" if record_id else None
+            if self.add_document(_record_title(record), "inspection", "inspection", [text], doc_id) is not None:
+                indexed += 1
         return indexed
 
     def ask(self, question: str, top_k: int | None) -> dict:
@@ -260,11 +287,80 @@ class KnowledgeBase:
         return store
 
     def _index(self, documents: list[Document]) -> bool:
+        if not documents:
+            return True
         try:
             self._vector_store().add_documents(documents)
-            return True
         except Exception:
             return False
+        self._indexed.update(item.id for item in documents if item.id)
+        return True
+
+    def _covered(self) -> bool:
+        with self._lock:
+            return bool(self._plain) and set(self._plain) <= self._indexed
+
+    def _cover_plain(self) -> None:
+        # shortcut: memory vectors are rebuilt on the next search; qdrant points stay. Re-embed at startup if the first search must not wait.
+        if self.settings.vector_provider == "qdrant":
+            return
+        with self._lock:
+            missing = [item for item in self._plain.values() if item.id not in self._indexed]
+        if missing:
+            self._index(missing)
+
+    def _load_catalog(self) -> None:
+        rows = self._db.execute("SELECT * FROM knowledge_doc").fetchall()
+        for row in rows:
+            try:
+                chunk_ids = json.loads(row["chunk_ids"])
+                chunks = json.loads(row["chunks"])
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(chunk_ids, list) or not isinstance(chunks, list):
+                continue
+            doc = {
+                "id": row["doc_id"],
+                "title": row["title"],
+                "category": row["category"],
+                "source": row["source"],
+                "createdAt": row["created_at"],
+                "preview": row["preview"],
+                "chunkIds": [str(item) for item in chunk_ids],
+                "chunks": [str(item) for item in chunks],
+            }
+            self._docs[doc["id"]] = doc
+            for chunk_id, text in zip(doc["chunkIds"], doc["chunks"]):
+                self._plain[chunk_id] = Document(
+                    id=chunk_id,
+                    page_content=text,
+                    metadata={"docId": doc["id"], "title": doc["title"], "source": doc["source"]},
+                )
+
+    def _save_doc(self, doc: dict) -> None:
+        self._db.execute(
+            """
+            INSERT INTO knowledge_doc (doc_id, title, category, source, created_at, preview, chunk_ids, chunks)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(doc_id) DO UPDATE SET
+                title = excluded.title,
+                category = excluded.category,
+                source = excluded.source,
+                created_at = excluded.created_at,
+                preview = excluded.preview,
+                chunk_ids = excluded.chunk_ids,
+                chunks = excluded.chunks
+            """,
+            (
+                doc["id"], doc["title"], doc["category"], doc["source"], doc["createdAt"], doc["preview"],
+                json.dumps(doc["chunkIds"], ensure_ascii=False), json.dumps(doc["chunks"], ensure_ascii=False),
+            ),
+        )
+        self._db.commit()
+
+    def _forget_doc(self, doc_id: str) -> None:
+        self._db.execute("DELETE FROM knowledge_doc WHERE doc_id = ?", (doc_id,))
+        self._db.commit()
 
     def _search_store(self, question: str, limit: int) -> list[dict]:
         try:
@@ -278,13 +374,20 @@ class KnowledgeBase:
             hits.append(_hit(doc, float(score or 0)))
         return hits
 
-    def _drop(self, ids: list[str]) -> None:
-        if not ids or self._store is None:
+    def _drop(self, ids: list[str], doc_id: str | None = None) -> None:
+        store = self._vector_store()
+        if self.settings.vector_provider == "qdrant" and doc_id:
+            from qdrant_client import models
+
+            store.client.delete(
+                collection_name=store.collection_name,
+                points_selector=models.Filter(must=[
+                    models.FieldCondition(key="metadata.docId", match=models.MatchValue(value=doc_id)),
+                ]),
+            )
             return
-        try:
-            self._store.delete(ids)
-        except Exception:
-            return
+        if ids:
+            store.delete(ids)
 
     def _drop_qdrant_source(self, source: str) -> None:
         # shortcut: points written before the LangChain store kept source at the top level, re-ingest to read them
@@ -301,6 +404,29 @@ class KnowledgeBase:
             )
         except Exception:
             return
+
+
+def _open_catalog(path):
+    file = Path(path)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(file, check_same_thread=False, timeout=5)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS knowledge_doc (
+            doc_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            category TEXT NOT NULL,
+            source TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            preview TEXT NOT NULL,
+            chunk_ids TEXT NOT NULL,
+            chunks TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    return conn
 
 
 def _qdrant_store(settings: Settings, embeddings):
@@ -476,6 +602,86 @@ def _unescape_xml(text: str) -> str:
         return match.group(0)
 
     return unescape(XML_CHAR_REF.sub(replace, text))
+
+
+def _read_xlsx(data: bytes) -> str:
+    # shortcut: dates stay as Excel serial numbers; only the first 50 columns are kept
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            shared = _shared_strings(archive)
+            names = sorted(
+                name for name in archive.namelist()
+                if name.startswith("xl/worksheets/") and name.endswith(".xml")
+            )
+            parts = []
+            for name in names:
+                xml = archive.read(name)
+                if len(xml) > MAX_XML_BYTES:
+                    raise BusinessError("文档正文过长")
+                text = _sheet_text(xml.decode("utf-8", errors="replace"), shared)
+                if text.strip():
+                    parts.append(text.strip())
+    except BusinessError:
+        raise
+    except (KeyError, zipfile.BadZipFile) as ex:
+        raise BusinessError("文件无法读取，请确认是有效的 Excel") from ex
+    return "\n\n".join(parts)
+
+
+def _shared_strings(archive) -> list[str]:
+    try:
+        xml = archive.read("xl/sharedStrings.xml")
+    except KeyError:
+        return []
+    if len(xml) > MAX_XML_BYTES:
+        raise BusinessError("文档正文过长")
+    items = []
+    for block in re.findall(r"<si\b[^>]*>(.*?)</si>", xml.decode("utf-8", errors="replace"), flags=re.S):
+        pieces = re.findall(r"<t\b[^>]*>(.*?)</t>", block, flags=re.S)
+        items.append(_unescape_xml("".join(pieces)))
+    return items
+
+
+def _sheet_text(xml: str, shared: list[str]) -> str:
+    rows: dict[int, dict[int, str]] = {}
+    for attrs, body in re.findall(r"<c\b([^>]*)>(.*?)</c>", xml, flags=re.S):
+        ref = re.search(r'\br="([A-Za-z]+)(\d+)"', attrs)
+        if not ref:
+            continue
+        col = _col_index(ref.group(1))
+        if col >= 50:
+            continue
+        kind = re.search(r'\bt="([^"]+)"', attrs)
+        rows.setdefault(int(ref.group(2)), {})[col] = _cell_value(body, kind.group(1) if kind else "", shared)
+    lines = []
+    for row in sorted(rows):
+        cells = rows[row]
+        width = min(max(cells) + 1, 50)
+        lines.append("\t".join(cells.get(index, "") for index in range(width)))
+    return "\n".join(lines)
+
+
+def _cell_value(body: str, kind: str, shared: list[str]) -> str:
+    if kind == "inlineStr":
+        pieces = re.findall(r"<t\b[^>]*>(.*?)</t>", body, flags=re.S)
+        return _unescape_xml("".join(pieces))
+    match = re.search(r"<v>(.*?)</v>", body, flags=re.S)
+    if not match:
+        return ""
+    raw = _unescape_xml(match.group(1))
+    if kind == "s":
+        try:
+            return shared[int(raw)]
+        except (ValueError, IndexError):
+            return ""
+    return raw
+
+
+def _col_index(letters: str) -> int:
+    number = 0
+    for char in letters.upper():
+        number = number * 26 + (ord(char) - 64)
+    return number - 1
 
 
 def _read_pdf(data: bytes) -> str:

@@ -7,6 +7,9 @@ THINKER_ROSTER = re.compile(rf"(?i)(?:{STEMS})(?:\s*[&、,/，]\s*(?:{STEMS}))+"
 THINKER_DANGLING = re.compile(
     rf"(?i)(?:{STEMS})\s*[&、,/，]\s*|\s*[&、,/，]\s*(?:{STEMS})(?=[\s）)。；;，,|]|$)")
 THINK_TAG = re.compile(r"(?is)<think>(.*?)</think>")
+CONTEXT_NOTE = "Here is a summary of the conversation to date:"
+# shortcut: the saved summary is English and the answer continues at the first CJK run; upgrade when summaries are written in Chinese
+CJK = re.compile(r"[\u3400-\u9fff]")
 
 
 def hide_thinker_names(text: str | None) -> str:
@@ -58,6 +61,27 @@ def plain(text: str | None) -> str:
     if not text:
         return ""
     return re.sub(r"\s+", "", text)
+
+
+def context_note(message) -> str:
+    extra = getattr(message, "additional_kwargs", None) or {}
+    if extra.get("lc_source") != "summarization":
+        return ""
+    text, _ = message_parts(message)
+    return text.strip()
+
+
+def peel_context_summary(text: str | None) -> tuple[str, str]:
+    raw = text or ""
+    start = raw.find(CONTEXT_NOTE)
+    if start < 0 or raw[:start].strip() or "SESSION INTENT" not in raw[start:]:
+        return "", raw
+    body = raw[start:]
+    found = CJK.search(body)
+    if not found:
+        return body.replace(CONTEXT_NOTE, "", 1).strip(), ""
+    note = body[: found.start()].replace(CONTEXT_NOTE, "", 1).strip()
+    return note, body[found.start() :].strip()
 
 
 def message_parts(message) -> tuple[str, str]:

@@ -1,6 +1,6 @@
 from langchain_core.messages import AIMessage
 
-from app.compress import drop_replayed_reasoning
+from app.agents.compress import drop_replayed_reasoning
 
 
 def test_thinking_is_not_sent_again():

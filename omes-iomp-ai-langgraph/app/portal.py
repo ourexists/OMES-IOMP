@@ -10,7 +10,7 @@ import httpx
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
-from app.context import current_platform, portal_headers
+from app.context import portal_headers
 from app.errors import BusinessError
 
 PATH_VAR = re.compile(r"\{([^{}]+)}")
@@ -22,7 +22,7 @@ WRITE_TOKENS = (
     "enable", "disable", "generate", "write", "reset", "cancel", "register", "modify",
     "frozen", "start", "stop", "mkdir", "rename", "upload", "change", "download",
     "breakpoint", "invoke", "invalid", "settle", "complete", "read", "adjust", "reload",
-    "assign", "compute", "send", "disconnect",
+    "assign", "compute", "send", "disconnect", "signal", "tick", "mps",
 )
 READ_PREFIX = re.compile(r"^(select|query|list|get|count|tree|type|status|preview|logs|reconcile)")
 TZ = timezone(timedelta(hours=8))
@@ -48,6 +48,8 @@ class Endpoint:
 
 
 def agent_of(path: str) -> str | None:
+    if _omitted(path):
+        return None
     if path.startswith("/equipRecordAlarm") or path == "/equip/alarmLevels":
         return "alarm-agent"
     if path.startswith("/equipHealth"):
@@ -56,17 +58,18 @@ def agent_of(path: str) -> str | None:
         return "inspection-agent"
     if path.startswith("/workshop") or path.startswith("/gateway"):
         return "scene-agent"
-    if path == "/expose/frontendConfig":
-        return "ops-agent"
     if path.startswith("/mps") or path.startswith("/mo") or path.startswith("/flow") or path.startswith("/expose"):
         return "dispatch-agent"
     if path.startswith(("/line", "/tf", "/mat", "/BOM", "/mc", "/processes")):
         return "production-agent"
-    if path.startswith(("/message", "/notify", "/sync", "/task", "/localFile")):
-        return "ops-agent"
     if path.startswith(("/equip", "/device", "/devg", "/product")):
         return "device-agent"
     return None
+
+
+def _omitted(path: str) -> bool:
+    """Messages, sync, scheduled tasks, local files and the public frontend config stay out of the agents."""
+    return path == "/expose/frontendConfig" or path.startswith(("/message", "/notify", "/sync", "/task", "/localFile"))
 
 
 def tool_name(method: str, path: str) -> str:
@@ -117,6 +120,8 @@ def load_catalog(path: Path) -> list[Endpoint]:
         method, route, summary, params = (part.strip() for part in parts)
         agent_id = agent_of(route)
         if agent_id is None:
+            if _omitted(route):
+                continue
             raise BusinessError(f"接口没有对应的执行器: {route}")
         name = tool_name(method, route)
         endpoint = Endpoint(method, route, summary, params, agent_id, name)
@@ -168,9 +173,17 @@ class PortalArgs(BaseModel):
     body: dict | str | None = Field(None, description="请求体 JSON，没有则省略")
 
 
+_COLLECT_PAGE = {
+    ("POST", "/equip/collect/selectByPage"),
+    ("POST", "/workshop/collect/selectByPage"),
+}
+
+
 def catalog_tools(client: PortalClient, endpoints: list[Endpoint]) -> dict[str, list]:
     grouped: dict[str, list] = {}
     for endpoint in endpoints:
+        if mutates(endpoint.path) or (endpoint.method.upper(), endpoint.path) in _COLLECT_PAGE:
+            continue
         grouped.setdefault(endpoint.agent_id, []).append(
             StructuredTool.from_function(
                 _caller(client, endpoint),
@@ -242,6 +255,22 @@ def data_of(response: dict | None):
     if not isinstance(code, (int, float)) or int(code) != 200:
         raise BusinessError(str(response.get("msg") or "portal接口调用失败"))
     return response.get("data")
+
+
+def _page_total(response):
+    if not isinstance(response, dict):
+        return None
+    pagination = response.get("pagination")
+    if not isinstance(pagination, dict):
+        return None
+    return _as_int(pagination.get("total"))
+
+
+def _page_phrase(count: int, response) -> str:
+    total = _page_total(response)
+    if total is None:
+        return f"本页 {count} 条"
+    return f"本页 {count} 条，共 {total} 条"
 
 
 def as_list(data) -> list:
@@ -335,12 +364,6 @@ def summary_tools(client: PortalClient) -> dict[str, list]:
             _ProductionArgs,
             lambda **kwargs: _production_summary(client, **kwargs),
         )],
-        "ops-agent": [_fn(
-            "ops_summary",
-            "查询当前用户的站内消息、外部同步事务和定时任务",
-            _OpsArgs,
-            lambda **kwargs: _ops_summary(client, **kwargs),
-        )],
     }
 
 
@@ -394,10 +417,6 @@ class _ProductionArgs(BaseModel):
     pageSize: int | None = Field(None, description="分页大小，默认8，范围1-20")
 
 
-class _OpsArgs(BaseModel):
-    pageSize: int | None = Field(None, description="分页大小，默认8，范围1-20")
-
-
 def _device_summary(client, queryText=None, equipName=None, equipSn=None, days=None, pageSize=None) -> str:
     filters = {"equipName": equipName, "equipSn": equipSn, "days": days, "pageSize": pageSize}
     keyword = _device_keyword(queryText, filters)
@@ -426,9 +445,11 @@ def _alarm_summary(client, queryText=None, sn=None, days=None, pageSize=None) ->
     code = (sn or "").strip()
     if not code and looks_like_equip_code(_keyword(queryText)):
         code = _keyword(queryText)
-    alarms = _post_list(client, "/equipRecordAlarm/selectByPage", _alarm_query(code, size, span))
+    response = client.post("/equipRecordAlarm/selectByPage", _alarm_query(code, size, span))
+    alarms = as_list(data_of(response))
     summary = (
-        f"告警汇总：近 {span} 天 " + brief("告警", alarms, 8, "sn", "reason", "level", "state", "startTime")
+        f"告警汇总：近 {span} 天，{_page_phrase(len(alarms), response)}。"
+        + brief("告警", alarms, 8, "sn", "reason", "level", "state", "startTime")
         + "\n等级：0轻微，1一般，2严重，3故障。不要猜测根因。"
     )
     return _result("alarm.summary", "告警汇总完成", {"queryText": queryText, "sn": sn, "summary": summary})
@@ -462,10 +483,11 @@ def _inspection_query(client, days=None, limit=None, taskId=None, equipName=None
         body["taskId"] = taskId
     if equipName:
         body["equipName"] = equipName
-    records = _post_list(client, "/inspection/record/selectByPage", body)
+    response = client.post("/inspection/record/selectByPage", body)
+    records = as_list(data_of(response))
     if includeOnlyAbnormal:
         records = [row for row in records if _abnormal(row)]
-    return _result("inspection.query", "巡检记录查询完成", {
+    return _result("inspection.query", f"巡检记录查询完成，{_page_phrase(len(records), response)}", {
         "recordCount": len(records),
         "abnormalCount": sum(1 for row in records if _abnormal(row)),
         "taskId": taskId,
@@ -537,23 +559,6 @@ def _production_summary(client, keyword=None, pageSize=None) -> str:
         + "\n" + brief("原料", materials, 8, "name", "selfCode", "classifyCode")
         + "\n" + brief("BOM", boms, 8, "name", "selfCode", "typeDesc", "classifyCode")
         + "\n以上为档案查询，不能在这里下载工艺或改配方。"
-    )
-
-
-def _ops_summary(client, pageSize=None) -> str:
-    size = _clamp(8 if pageSize is None else int(pageSize), 1, 20)
-    messages = _page(size)
-    messages["platform"] = current_platform()
-    messages["limitCurrentUser"] = True
-    message_rows = _post_list(client, "/message/selectByPage", messages)
-    sync_rows = _post_list(client, "/sync/selectByPage", _page(size))
-    task_rows = _post_list(client, "/task/selectByPage", _page(size))
-    return (
-        brief("站内消息", message_rows, 8, "title", "type", "readStatus", "createdTime")
-        + "\n消息 type：0普通，1告警。readStatus：0未读，1已读。\n"
-        + brief("同步事务", sync_rows, 8, "syncTx", "status", "createdTime")
-        + "\n" + brief("定时任务", task_rows, 8, "name", "type", "cron", "status", "statusDesc")
-        + "\n定时任务 status：0停止，1运行。以上为查询结果，不能在这里启停任务或重入同步。"
     )
 
 

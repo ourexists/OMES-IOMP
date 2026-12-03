@@ -49,6 +49,7 @@
         <module>omes-iomp-flinker</module>
         <module>omes-iomp-runner-control</module>
         <module>omes-iomp-runner-sas</module>
+        <module>omes-iomp-mock</module>
         <module>omes-iomp-web-admin</module>
     </modules>
 

@@ -9,10 +9,10 @@ from fastapi.testclient import TestClient
 from app.chat import ChatService
 from app.config import Settings
 from app.context import pop, push
-from app.graph import Outcome
+from app.agents import Outcome
 from app.knowledge import KnowledgeBase
 from app.main import create_app
-from app.sessions import SessionStore
+from app.chat.sessions import SessionStore
 
 
 class FakeOrchestrator:
@@ -64,7 +64,10 @@ def test_chat_session_and_stream(tmp_path):
 
     headers = {"x-omes-internal-key": "test-key"}
     created = client.post("/inspection/ai/agent/multi-chat/session/create", headers=headers, json={})
-    assert created.json()["data"]["sessionId"]
+    assert created.json()["msg"] == "请先登录"
+    named = headers | {"x-route-era-user": json.dumps({"userInfo": {"username": "bob"}})}
+    assert client.post("/inspection/ai/agent/multi-chat/session/create", headers=named, json={}).json()["msg"] == "请先登录"
+    assert client.get("/inspection/ai/agent/multi-chat/session/list", headers=headers).json()["msg"] == "请先登录"
     config = client.get("/inspection/ai/agent/multi-chat/config", headers=headers)
     assert "device-agent" in config.json()["data"]["enabledAgents"]
 
@@ -257,7 +260,7 @@ def test_copilot_rename_archive_and_regenerate(tmp_path):
 
 
 def test_copilot_stop_cancels_before_the_answer_is_saved():
-    from app.copilot import _request_stop, _run
+    from app.chat.copilot import _request_stop, _run
 
     saved = {}
 
@@ -278,10 +281,14 @@ def test_copilot_stop_cancels_before_the_answer_is_saved():
         def messages(self, session_id):
             return []
 
-    raw = "".join(_run(PausingChat(), "default", {
-        "threadId": "thread-stop",
-        "messages": [{"role": "user", "content": "现在有几台设备在线"}],
-    }))
+    tokens = push({}, "u1")
+    try:
+        raw = "".join(_run(PausingChat(), "default", {
+            "threadId": "thread-stop",
+            "messages": [{"role": "user", "content": "现在有几台设备在线"}],
+        }))
+    finally:
+        pop(tokens)
     assert "REASONING_MESSAGE_START" in raw
     assert "先看数量" in raw
     assert "在线 3 台" not in raw
@@ -292,7 +299,21 @@ def test_copilot_stop_cancels_before_the_answer_is_saved():
 def test_knowledge_ingest_and_extract(tmp_path):
     app, knowledge = _app(tmp_path)
     client = TestClient(app)
-    headers = {"x-omes-internal-key": "test-key"}
+    bare = {"x-omes-internal-key": "test-key"}
+    headers = bare | {"x-route-era-user": json.dumps({"userInfo": {"id": "u1"}})}
+    denied = client.post(
+        "/inspection/ai/knowledge/ingest",
+        headers=bare,
+        json={"knowledgeType": "unstructured", "sourceName": "点检手册", "textContent": "先断电"},
+    )
+    assert denied.json()["msg"] == "请先登录"
+    assert client.get("/inspection/ai/knowledge/documents", headers=bare).json()["msg"] == "请先登录"
+    assert client.post(
+        "/inspection/ai/knowledge/documents/delete",
+        headers=bare,
+        params={"docId": "missing"},
+    ).json()["msg"] == "请先登录"
+    assert client.post("/inspection/ai/knowledge/reindex", headers=bare, json={}).json()["msg"] == "请先登录"
     saved = client.post(
         "/inspection/ai/knowledge/ingest",
         headers=headers,
@@ -319,6 +340,19 @@ def test_knowledge_ingest_and_extract(tmp_path):
     )
     assert extracted.json()["data"]["title"] == "手册"
     assert "轴承" in extracted.json()["data"]["text"]
+    workbook = io.BytesIO()
+    with zipfile.ZipFile(workbook, "w") as bundle:
+        bundle.writestr("xl/sharedStrings.xml", "<sst><si><t>泵</t></si></sst>")
+        bundle.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>3</v></c></row></sheetData></worksheet>',
+        )
+    sheet = client.post(
+        "/inspection/ai/knowledge/extract",
+        headers=headers,
+        files={"file": ("台账.xlsx", workbook.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert sheet.json()["data"]["text"] == "泵\t3"
     missing = client.post(
         "/inspection/ai/knowledge/documents/delete",
         headers=headers,
@@ -326,6 +360,54 @@ def test_knowledge_ingest_and_extract(tmp_path):
     )
     assert missing.json()["msg"] == "知识不存在"
     assert knowledge.delete_document(docs[0]["id"])
+
+
+def test_copilot_reads_an_attached_text_file(tmp_path):
+    import base64
+
+    app, _knowledge = _app(tmp_path)
+    client = TestClient(app)
+    headers = {"x-omes-internal-key": "test-key", "x-route-era-user": json.dumps({"userInfo": {"id": "u1"}})}
+    thread_id = str(uuid.uuid4())
+    payload = {
+        "threadId": thread_id,
+        "runId": "run-file",
+        "messages": [{
+            "id": "m1",
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "这份文件说了什么"},
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "data",
+                        "value": base64.b64encode("泵压不超过 0.6".encode()).decode(),
+                        "mimeType": "text/plain",
+                    },
+                    "metadata": {"filename": "手册.txt"},
+                },
+            ],
+        }],
+    }
+    with client.stream("POST", "/inspection/ai/copilotkit/agent/default/run", headers=headers, json=payload) as response:
+        assert response.status_code == 200
+        raw = "".join(response.iter_text())
+    assert "RUN_ERROR" not in raw
+    stored = client.get(
+        "/inspection/ai/agent/multi-chat/session/messages",
+        headers=headers,
+        params={"sessionId": thread_id},
+    ).json()["data"]
+    user = next(item for item in stored if item["role"] == "user")
+    assert "这份文件说了什么" in user["content"]
+    assert "[文件 手册.txt]" in user["content"]
+    assert "泵压不超过 0.6" in user["content"]
+    image = {
+        "threadId": str(uuid.uuid4()),
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "看图"}, {"type": "image", "source": {"type": "data", "value": "YQ==", "mimeType": "image/png"}}]}],
+    }
+    with client.stream("POST", "/inspection/ai/copilotkit/agent/default/run", headers=headers, json=image) as response:
+        assert "暂只支持 txt、md、csv、json、docx、pdf、xlsx" in "".join(response.iter_text())
 
 
 def test_history_matches_java_window(tmp_path):
@@ -366,6 +448,7 @@ def test_chat_model_requests_the_java_context_size():
     ollama = build_chat_model(Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:11434/v1"))
     assert ollama.num_ctx == 16384
     assert ollama.base_url == "http://127.0.0.1:11434"
+    assert ollama.reasoning is False
 
 
 def test_ollama_embeddings_use_the_langchain_client(monkeypatch):

@@ -7,16 +7,29 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 from typing import TypedDict
 
+from app.agents.speech import (
+    LiveSpeech,
+    context_note,
+    hide_thinker_names,
+    message_parts,
+    spoken_from_messages,
+    thought_beside,
+)
+from app.chart import append_charts, chart_tool, reset_charts
 from app.errors import BusinessError
 from app.knowledge import KnowledgeBase
 from app.portal import PortalClient, catalog_tools, load_catalog, summary_tools
-from app.speech import LiveSpeech, hide_thinker_names, message_parts, spoken_from_messages, thought_beside
 
-REPLY = "用业务语言直接回答。\n不要写出内部角色或组件名称，也不要交代是谁查到的。"
+REPLY = (
+    "用业务语言直接回答。\n"
+    "不要写出内部角色或组件名称，也不要交代是谁查到的。\n"
+    "用户要表格或导出时，用 Markdown 表格给出数据。\n"
+    "用户要求图表时，先查出数字，再调用 chart_file。数值只用查到的结果，不要自己写图表 JSON 或图片地址。"
+)
 PORTAL = (
     "每个管理接口是独立工具。路径变量放 path，查询参数放 query，请求体放 body，没有就省略。\n"
     "分页请求体带 page 和 pageSize。\n"
-    "删除、修改、启停、下发和派工，只有用户明确要求这一操作时才调用。\n"
+    "这里只有查询。不要尝试删除、修改、启停、下发或派工。\n"
     "只根据工具返回回答，没有的数字和状态不要编。"
 )
 
@@ -65,24 +78,20 @@ SPECS = (
         "产线、工艺、原料、BOM 和工序仿真走对应接口。不要编造配比。\n" + PORTAL,
     ),
     AgentSpec(
-        "ops-agent",
-        "站内消息、通知、同步事务、定时任务和文件目录",
-        "消息、通知、同步事务、定时任务和文件目录走对应接口。不要编造失败原因。\n" + PORTAL,
-    ),
-    AgentSpec(
         "knowledge-agent",
-        "检索点检知识库；仅当用户明确要求保存时写入知识库",
-        "回答知识问题时先检索知识库，只引用查到的内容。\n只有用户明确要求保存、入库时才写入。\n不要把检索结果写成 JSON。",
+        "检索点检知识库",
+        "回答知识问题时先检索知识库，只引用查到的内容。不要写入知识库。\n不要把检索结果写成 JSON。",
     ),
 )
 AGENT_IDS = [spec.agent_id for spec in SPECS]
 
 
 class Outcome:
-    def __init__(self, selected_agent_id: str, thought: str, final_answer: str):
+    def __init__(self, selected_agent_id: str, thought: str, final_answer: str, blocks: list | None = None):
         self.selected_agent_id = selected_agent_id
         self.thought = thought
         self.final_answer = final_answer
+        self.blocks = blocks or []
 
 
 class GraphState(TypedDict, total=False):
@@ -95,13 +104,6 @@ class GraphState(TypedDict, total=False):
 class _SearchArgs(BaseModel):
     question: str | None = Field(None, description="用户问题")
     topK: int | None = Field(None, description="返回条数，默认 5")
-
-
-class _IngestArgs(BaseModel):
-    knowledgeType: str | None = Field(None, description="知识类型，structured 或 unstructured")
-    sourceName: str | None = Field(None, description="知识来源名称，可选")
-    textContent: str | None = Field(None, description="非结构化文本内容")
-    structuredContent: str | None = Field(None, description="结构化 JSON 内容")
 
 
 def parse_agent_id(text: str | None, ids: list[str] | None = None) -> str:
@@ -168,7 +170,7 @@ def make_react(model, tools, prompt: str):
     from langchain.agents import create_agent
     from langchain.agents.middleware import SummarizationMiddleware, ToolErrorMiddleware
 
-    from app.compress import ReasoningMiddleware
+    from app.agents.compress import ReasoningMiddleware
 
     # Framework counts tokens. 4000 tokens starts a summary; the latest 4 messages stay verbatim.
     return create_agent(
@@ -186,6 +188,7 @@ def make_react(model, tools, prompt: str):
 class Orchestrator:
     def __init__(self, model, portal: PortalClient, knowledge: KnowledgeBase, tsv_path, react_factory=None):
         self.model = model
+        self.portal = portal
         self.knowledge = knowledge
         factory = react_factory or make_react
         endpoints = load_catalog(tsv_path)
@@ -193,25 +196,41 @@ class Orchestrator:
         for agent_id, extra in summary_tools(portal).items():
             tools.setdefault(agent_id, []).extend(extra)
         tools["knowledge-agent"] = _knowledge_tools(knowledge)
+        chart = chart_tool()
         self.agents = {}
         for spec in SPECS:
             instruction = spec.rules.strip() + "\n" + REPLY
-            self.agents[spec.agent_id] = factory(model, tools.get(spec.agent_id, []), instruction)
+            self.agents[spec.agent_id] = factory(model, [*tools.get(spec.agent_id, []), chart], instruction)
         self.graph = _compile(self)
 
     def agent_ids(self) -> list[str]:
         return list(AGENT_IDS)
 
     def run(self, messages) -> Outcome:
+        reset_charts()
         try:
-            state = self.graph.invoke({"messages": list(messages), "selected": ""})
-        except BusinessError:
-            raise
-        except Exception as ex:
-            raise BusinessError("执行失败: " + hide_thinker_names(str(ex))) from ex
-        return Outcome(state.get("selected") or "", state.get("thought") or "", state.get("answer") or "")
+            try:
+                state = self.graph.invoke({"messages": list(messages), "selected": ""})
+            except BusinessError:
+                raise
+            except Exception as ex:
+                raise BusinessError("执行失败: " + hide_thinker_names(str(ex))) from ex
+            return Outcome(
+                state.get("selected") or "",
+                state.get("thought") or "",
+                append_charts(state.get("answer") or ""),
+            )
+        finally:
+            reset_charts()
 
     def events(self, messages, selected: str | None = None):
+        reset_charts()
+        try:
+            yield from self._events(messages, selected)
+        finally:
+            reset_charts()
+
+    def _events(self, messages, selected: str | None = None):
         router_thought = ""
         if not selected:
             for kind, payload in iter_choice(self.model, messages):
@@ -238,9 +257,16 @@ class Orchestrator:
                         tool_sent = True
                         yield ("status", "tool")
                     continue
-                text, reasoning = message_parts(message)
-                speech.push_reasoning(reasoning)
-                speech.push_text(text)
+                kind = getattr(message, "type", "")
+                if kind in ("human", "user"):
+                    note = context_note(message)
+                    if not note:
+                        continue
+                    speech.push_reasoning(note)
+                else:
+                    text, reasoning = message_parts(message)
+                    speech.push_reasoning(reasoning)
+                    speech.push_text(text)
                 thought = _with_router(
                     router_thought,
                     thought_beside(hide_thinker_names(speech.thought), hide_thinker_names(speech.answer)),
@@ -258,7 +284,7 @@ class Orchestrator:
             raise
         except Exception as ex:
             raise BusinessError("执行失败: " + hide_thinker_names(str(ex))) from ex
-        answer = hide_thinker_names(speech.answer)
+        answer = append_charts(hide_thinker_names(speech.answer))
         thought = _with_router(router_thought, thought_beside(hide_thinker_names(speech.thought), answer))
         yield ("outcome", Outcome(selected, thought, answer))
 
@@ -333,24 +359,8 @@ def _knowledge_tools(knowledge: KnowledgeBase) -> list:
             "data": {"question": question, "topK": topK, "matches": matches, "source": "local"},
         }, ensure_ascii=False)
 
-    def ingest(knowledgeType: str | None = None, sourceName: str | None = None,
-               textContent: str | None = None, structuredContent: str | None = None) -> str:
-        count = knowledge.ingest({
-            "knowledgeType": knowledgeType,
-            "sourceName": sourceName,
-            "textContent": textContent,
-            "structuredContent": structuredContent,
-        })
-        return json.dumps({
-            "toolName": "knowledge.ingest",
-            "success": True,
-            "message": "知识入库完成",
-            "data": {"ingested": count, "provider": knowledge.provider_summary(), "source": "local"},
-        }, ensure_ascii=False)
-
     return [
         StructuredTool.from_function(search, name="knowledge_search", description="检索知识库并返回最相关内容", args_schema=_SearchArgs),
-        StructuredTool.from_function(ingest, name="knowledge_ingest", description="向知识库写入结构化或非结构化内容", args_schema=_IngestArgs),
     ]
 
 

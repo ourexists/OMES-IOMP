@@ -70,7 +70,7 @@ public class GatewayUpstreamIdentityFilter extends OncePerRequestFilter {
 
         String authorization = request.getHeader(EraSystemHeader.AUTH_HEADER);
         if (!StringUtils.hasText(authorization) || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
-            filterChain.doFilter(request, response);
+            filterChain.doFilter(new WithoutClientUserRequest(request), response);
             return;
         }
 
@@ -97,6 +97,44 @@ public class GatewayUpstreamIdentityFilter extends OncePerRequestFilter {
             filterChain.doFilter(new PropagatedIdentityRequest(request, propagated), response);
         } catch (JwtException ex) {
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "invalid bearer token");
+        }
+    }
+
+    private static final class WithoutClientUserRequest extends jakarta.servlet.http.HttpServletRequestWrapper {
+
+        private static final String USER_HEADER = GatewayIdentityHeaders.ERA_USER.toLowerCase();
+
+        private WithoutClientUserRequest(HttpServletRequest request) {
+            super(request);
+        }
+
+        @Override
+        public String getHeader(String name) {
+            if (name != null && USER_HEADER.equals(name.toLowerCase())) {
+                return null;
+            }
+            return super.getHeader(name);
+        }
+
+        @Override
+        public Enumeration<String> getHeaders(String name) {
+            if (name != null && USER_HEADER.equals(name.toLowerCase())) {
+                return Collections.emptyEnumeration();
+            }
+            return super.getHeaders(name);
+        }
+
+        @Override
+        public Enumeration<String> getHeaderNames() {
+            Set<String> names = new HashSet<>();
+            Enumeration<String> original = super.getHeaderNames();
+            while (original.hasMoreElements()) {
+                String name = original.nextElement();
+                if (!USER_HEADER.equals(name.toLowerCase())) {
+                    names.add(name);
+                }
+            }
+            return Collections.enumeration(names);
         }
     }
 

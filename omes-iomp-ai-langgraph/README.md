@@ -4,9 +4,22 @@
 
 接口文档在 http://127.0.0.1:10012/docs 。分组为对话编排和知识库，外层是 `code`、`msg`、`data`。
 
+## 目录
+
+| 目录 | 职责 |
+| --- | --- |
+| `app/main.py` | HTTP 入口。对话、文件下载、知识库和 CopilotKit |
+| `app/chat` | 一轮对话、会话记录和 CopilotKit |
+| `app/agents` | 8 个领域代理、路由和主图 |
+| `app/analysis` | 告警统计、图表和导出 |
+| `app/knowledge` | 知识库入库、检索和文件解析 |
+| `app/toolkits` | ToolNode 上的查询、分组、图和文件工具 |
+| `app/chart.py` | ECharts option。领域代理的 `chart_file` 和工具包都用它 |
+| `app/portal.py` | 门户目录和 HTTP。领域代理、告警分析、知识库重建索引用它 |
+
 ## 编排
 
-`route` 让模型只输出一个执行器 id，再进入对应节点。每个节点是 LangGraph 的 ReAct 代理。
+对话先分流。问句是告警统计、图表或导出时，不进领域代理，改走告警分析。同一会话里接着改天数、改图或再导出，仍走这条。其余问题由 `route` 让模型只输出一个执行器 id，再进入对应节点。每个节点是 LangGraph 的 ReAct 代理。主图只有这一条 `route`。
 
 | 执行器 | 范围 |
 | --- | --- |
@@ -17,10 +30,21 @@
 | `health-agent` | 设备健康得分、健康等级和评分模板 |
 | `dispatch-agent` | 主生产计划、生产订单和生产流程 |
 | `production-agent` | 产线、工艺、原料、BOM 和工序仿真 |
-| `ops-agent` | 站内消息、通知、同步事务、定时任务和文件目录 |
 | `knowledge-agent` | 检索知识库；只有用户明确要求保存时才写入 |
 
 门户工具来自本目录 `portal-apis.tsv`，可用 `PORTAL_APIS_TSV` 换成别的文件。另外挂着汇总、巡检记录和知识库工具。汇总工具在 OpenAI 兼容接口里把名字中的点换成下划线（`device_data_summary`），说明文字不变。
+
+告警分析不进主图。它查门户告警分页，一页最多 50 行，数字只用这些行。只读 SQL 不参与。领域代理要图时调用 `chart_file`，回答末尾追加 `echarts` 代码块。告警分析把进度、说明、指标、表、图和文件放进 `blocks`，回答里同时写 `echarts` 和 `omes-blocks`。文件记入会话的 `file_object`，下载校验操作人。
+
+工具包在 `app/toolkits`。查询、分组和 ECharts 由告警分析直接调函数。Excel、PDF、Word、PPT 和 PNG 装在 ToolNode 上，告警分析只提交工具调用，由 ToolNode 写文件。这批工具不交给上面 8 个代理，主图也不调用它。对话模型仍是本地 `qwen3.5:4b`。
+
+| 包 | 作用 |
+| --- | --- |
+| `database` | 只读 SQL。SQLGlot 先检查，再交给 SQLAlchemy。拒绝写入、采集表和口令相关的表。只在 ToolNode 里，告警回答不走它 |
+| `analyze` | Pandas 分组计数，并用四分位距标出异常点。告警分析直接调，ToolNode 里也有 |
+| `chart` | `generate_echarts` 调用 `app/chart.py` 生成 option。`chart_file` 也调这个函数。PNG 由 ToolNode 上的 `generate_matplotlib` 写入指定路径 |
+| `document` | Excel、PDF、Word、PPT 都在 ToolNode 上。告警分析提交调用，文件写入会话目录的 `files`，并记入 `file_object` |
+| `reader` | 按路径读 xlsx、pdf、docx。解析仍用知识库原来的函数。上传入库走 `read_file` |
 
 多轮带入模型的历史是最近 6 条，每条 1500 字。消息接近 4000 token 时，更早的一段由 `SummarizationMiddleware` 压成摘要，最近 4 条保持原文。请求带 `num_ctx: 16384`。思考内容不回灌到下一轮。流式事件名是 `session`、`status`、`thought`、`answer`、`final`、`done`，失败时是 `error`。路由过程不推给浏览器。
 

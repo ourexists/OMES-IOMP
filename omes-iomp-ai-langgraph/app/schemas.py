@@ -30,6 +30,7 @@ class ChatResult(BaseModel):
     nodeReplies: list[NodeReply] = Field(default_factory=list)
     usedAgents: list[str] = Field(default_factory=list)
     sessionId: str | None = None
+    blocks: list[dict] = Field(default_factory=list)
 
 
 class ChatConfig(BaseModel):
@@ -61,6 +62,7 @@ class MessageView(BaseModel):
     role: str
     content: str
     createdAt: str | None = None
+    blocks: list[dict] | None = None
 
 
 class Deleted(BaseModel):

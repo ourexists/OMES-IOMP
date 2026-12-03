@@ -4,12 +4,12 @@ import threading
 from contextlib import contextmanager
 
 from fastapi import Body, FastAPI, File, Request, UploadFile
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from app.chat import ChatService
-from app.copilot import register_copilot
+from app.chat.copilot import register_copilot
 from app.config import Settings, ollama_host
-from app.context import operator_from_header, pop, push
+from app.context import current_operator, operator_from_header, pop, push
 from app.errors import BusinessError
 from app.knowledge import KnowledgeBase, read_file, title_of
 from app.portal import PortalClient
@@ -35,7 +35,7 @@ from app.schemas import (
     SessionCreated,
     SessionView,
 )
-from app.sessions import SessionStore
+from app.chat.sessions import SessionStore
 
 
 def build_chat_model(settings: Settings):
@@ -44,11 +44,13 @@ def build_chat_model(settings: Settings):
         from langchain_ollama import ChatOllama
 
         # Ollama 0.40 的 /v1/chat/completions 会丢掉 num_ctx，模型按 4096 加载，工具列表塞不进去
+        # qwen3 默认先写很长的思考，界面收不到这段字，只能干等「正在思考」
         return ChatOllama(
             model=settings.chat_model,
             base_url=host,
             temperature=0,
             num_ctx=16384,
+            reasoning=False,
             client_kwargs={"timeout": 115},
         )
     from langchain_openai import ChatOpenAI
@@ -114,7 +116,7 @@ def create_app(
 ) -> FastAPI:
     settings = settings or Settings()
     if chat is None:
-        from app.graph import Orchestrator
+        from app.agents import Orchestrator
 
         model = build_chat_model(settings)
         knowledge = knowledge or KnowledgeBase(settings, model)
@@ -229,6 +231,16 @@ def create_app(
             return ok({"deleted": chat.delete_session(sessionId), "sessionId": sessionId})
 
     @app.get(
+        "/inspection/ai/files/{file_id}/download",
+        tags=[AGENT],
+        summary="下载对话里生成的文件",
+    )
+    def download_file(file_id: str, request: Request):
+        with bound(request):
+            path, name = chat.open_file(file_id)
+            return FileResponse(path, filename=name)
+
+    @app.get(
         "/inspection/ai/knowledge/documents",
         tags=[KNOWLEDGE],
         summary="知识库文档列表",
@@ -236,6 +248,7 @@ def create_app(
     )
     def documents(request: Request):
         with bound(request):
+            current_operator()
             return ok({"documents": knowledge.list_documents(), "provider": knowledge.provider_summary()})
 
     @app.post(
@@ -246,6 +259,7 @@ def create_app(
     )
     def delete_document(request: Request, docId: str):
         with bound(request):
+            current_operator()
             if not docId.strip() or not knowledge.delete_document(docId):
                 raise BusinessError("知识不存在")
             return ok({"deleted": True})
@@ -282,6 +296,7 @@ def create_app(
     )
     def ingest(request: Request, body: IngestRequest):
         with bound(request):
+            current_operator()
             return ok({"ingested": knowledge.ingest(body.model_dump()), "provider": knowledge.provider_summary()})
 
     @app.post(
@@ -292,6 +307,7 @@ def create_app(
     )
     def reindex(request: Request, body: ReindexRequest | None = Body(default=None)):
         with bound(request):
+            current_operator()
             limit = None if body is None else body.limit
             indexed = knowledge.reindex(PortalClient(settings.portal_base_url), limit)
             return ok({"indexed": indexed, "provider": knowledge.provider_summary()})

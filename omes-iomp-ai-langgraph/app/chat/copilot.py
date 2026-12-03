@@ -1,5 +1,6 @@
 """CopilotKit multi-route runtime. The browser talks to these routes; the turn still goes through ChatService."""
 
+import base64
 import json
 import threading
 import uuid
@@ -7,9 +8,12 @@ import uuid
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from app.agents.graph import SPECS
+from app.agents.speech import peel_context_summary
+from app.chat.service import FILE_TEXT_LIMIT
 from app.context import current_operator
 from app.errors import BusinessError
-from app.graph import SPECS
+from app.knowledge import MAX_BYTES, read_file
 
 PREFIX = "/inspection/ai/copilotkit"
 DEFAULT_AGENT = "default"
@@ -190,13 +194,13 @@ def _run(chat, agent_id: str, body: dict):
     thought_open = False
     try:
         yield _event({"type": "RUN_STARTED", "threadId": thread_id, "runId": run_id})
-        text = _last_user_text(body)
-        if not text:
+        text, file_text = _last_user_turn(body)
+        if not text and not file_text:
             raise BusinessError("消息不能为空")
         stop = _begin(thread_id)
         chat.sessions.ensure_session(thread_id, "新对话", current_operator())
         selected = None if agent_id == DEFAULT_AGENT else agent_id
-        request_body = {"message": text, "sessionId": thread_id}
+        request_body = {"message": text, "sessionId": thread_id, "fileText": file_text}
         if ((body or {}).get("forwardedProps") or {}).get("regenerate") is True:
             request_body["regenerate"] = True
         sent_answer = ""
@@ -286,6 +290,14 @@ def _visible(chat, thread_id: str) -> list[dict]:
         else:
             continue
         content = str(item.get("content") or "").strip()
+        if role == "assistant-final":
+            note, content = peel_context_summary(content)
+            if note:
+                messages.append({
+                    "id": f"{item.get('id') or uuid.uuid4()}-context",
+                    "role": "reasoning",
+                    "content": note,
+                })
         if not content:
             continue
         messages.append({"id": item.get("id") or str(uuid.uuid4()), "role": mapped, "content": content})
@@ -297,28 +309,74 @@ def _owns(chat, thread_id: str) -> bool:
     return session is not None and session.get("operatorId") == current_operator()
 
 
-def _last_user_text(body: dict | None) -> str:
+def _last_user_turn(body: dict | None) -> tuple[str, str]:
     # shortcut: 服务端自己保存历史，这里只送最后一条用户消息。重新生成带 regenerate，替换上一轮回答。
     messages = (body or {}).get("messages") or []
     for message in reversed(messages):
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
-        return _content_text(message.get("content"))
-    return ""
+        return _content_parts(message.get("content"))
+    return "", ""
 
 
-def _content_text(content) -> str:
+def _content_parts(content) -> tuple[str, str]:
     if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, str):
-                parts.append(part)
-            elif isinstance(part, dict) and part.get("text"):
-                parts.append(str(part["text"]))
-        return "\n".join(part.strip() for part in parts if part and part.strip()).strip()
-    return ""
+        return content.strip(), ""
+    if not isinstance(content, list):
+        return "", ""
+    texts = []
+    files = []
+    for part in content:
+        if isinstance(part, str):
+            texts.append(part)
+        elif isinstance(part, dict) and part.get("type") == "document":
+            files.append(_document_text(part))
+        elif isinstance(part, dict) and part.get("type") in ("image", "audio", "video"):
+            raise BusinessError("暂只支持 txt、md、csv、json、docx、pdf、xlsx")
+        elif isinstance(part, dict) and part.get("text"):
+            texts.append(str(part["text"]))
+    typed = "\n".join(part.strip() for part in texts if part and str(part).strip()).strip()
+    file_text = "\n\n".join(part for part in files if part).strip()
+    if len(file_text) > FILE_TEXT_LIMIT:
+        file_text = file_text[:FILE_TEXT_LIMIT] + "…（文件过长，已截断）"
+    return typed, file_text
+
+
+_MIME_EXT = {
+    "text/plain": "txt",
+    "text/markdown": "md",
+    "text/csv": "csv",
+    "application/json": "json",
+    "application/pdf": "pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+}
+
+
+def _document_text(part: dict) -> str:
+    source = part.get("source") if isinstance(part.get("source"), dict) else {}
+    if source.get("type") != "data" or not source.get("value"):
+        raise BusinessError("文件内容缺失")
+    raw = str(source.get("value"))
+    if raw.startswith("data:"):
+        raw = raw.split(",", 1)[-1]
+    if len(raw) > (MAX_BYTES * 4 // 3) + 64:
+        raise BusinessError("文件不能超过 8MB")
+    try:
+        data = base64.b64decode(raw, validate=False)
+    except Exception as ex:
+        raise BusinessError("文件内容无法读取") from ex
+    name = str((part.get("metadata") or {}).get("filename") or "").strip() or "附件"
+    mime = str(source.get("mimeType") or "").split(";", 1)[0].strip().lower()
+    leaf = name.replace("\\", "/").rsplit("/", 1)[-1]
+    if "." not in leaf and mime in _MIME_EXT:
+        name = f"{name}.{_MIME_EXT[mime]}"
+    try:
+        text = read_file(name, data)
+    except BusinessError as ex:
+        message = "文件里没有可读文字" if str(ex) == "文件里没有可入库的文字" else str(ex)
+        raise BusinessError(message) from ex
+    return f"[文件 {name}]\n{text}"
 
 
 def _grow(previous: str, current: str) -> tuple[str, str]:

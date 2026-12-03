@@ -393,7 +393,7 @@ onMounted(load)
               ref="fileInput"
               class="ai-kb__file-input"
               type="file"
-              accept=".txt,.md,.markdown,.csv,.json,.docx,.pdf,text/plain,application/pdf"
+              accept=".txt,.md,.markdown,.csv,.json,.docx,.pdf,.xlsx,.xlsm,text/plain,application/pdf"
               @change="onFile"
             />
           </div>
