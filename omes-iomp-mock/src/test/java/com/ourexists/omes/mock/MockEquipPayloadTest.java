@@ -19,9 +19,9 @@ public class MockEquipPayloadTest {
         assertTrue(json.contains("\"level\":1.2"));
 
         assertEquals("MOCK0001", MockEquipContract.deviceCode(1));
-        assertEquals("MOCK40000", MockEquipContract.deviceCode(MockEquipContract.DEFAULT_COUNT));
-        assertEquals(40, MockEquipContract.lineCount(MockEquipContract.DEFAULT_COUNT));
-        assertEquals(4, MockEquipContract.areaCount(MockEquipContract.DEFAULT_COUNT));
+        assertEquals("MOCK10000", MockEquipContract.deviceCode(MockEquipContract.DEFAULT_COUNT));
+        assertEquals(10, MockEquipContract.lineCount(MockEquipContract.DEFAULT_COUNT));
+        assertEquals(1, MockEquipContract.areaCount(MockEquipContract.DEFAULT_COUNT));
         assertEquals(100, MockEquipContract.lineCount(100_000));
         assertEquals(10, MockEquipContract.areaCount(100_000));
         assertEquals(0, MockEquipContract.lineOfDevice(0));

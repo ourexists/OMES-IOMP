@@ -128,15 +128,14 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
 
     @Override
     public void addOrUpdate(EquipRealtime equipRealtime) {
-        withEquipDataSyncMutation(() -> {
-            String tenantId = UserContext.getTenant().getTenantId();
-            String sn = equipRealtime.getSelfCode();
-            Cache.ValueWrapper oldW = tenantCache().get(sn);
-            EquipRealtime old = oldW == null ? null : cacheValueConverter.convert(oldW.get(), EquipRealtime.class);
-            String oldGw = resolveGwId(old);
-            String newGw = resolveGwId(equipRealtime);
-            luaUpsertEquip(tenantId, sn, equipRealtime, oldGw, newGw);
-        });
+        // 单台写入由 Lua 保证原子。全量 reload 的锁不能串行全部上报，否则热路径会等满 30s。
+        String tenantId = UserContext.getTenant().getTenantId();
+        String sn = equipRealtime.getSelfCode();
+        Cache.ValueWrapper oldW = tenantCache().get(sn);
+        EquipRealtime old = oldW == null ? null : cacheValueConverter.convert(oldW.get(), EquipRealtime.class);
+        String oldGw = resolveGwId(old);
+        String newGw = resolveGwId(equipRealtime);
+        luaUpsertEquip(tenantId, sn, equipRealtime, oldGw, newGw);
     }
 
     @Override

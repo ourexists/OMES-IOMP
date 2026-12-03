@@ -11,7 +11,7 @@ ENV JAVA_OPTS="-Xms128m -Xmx256m" \
     TZ=Asia/Shanghai \
     OMES_MOCK_BROKER=tcp://host.docker.internal:1883 \
     OMES_MOCK_TOPIC=omes/mock/equip \
-    OMES_MOCK_COUNT=40000 \
+    OMES_MOCK_COUNT=10000 \
     OMES_MOCK_PERIOD_SECONDS=10
 
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -Duser.timezone=GMT+08 -jar /app/app.jar"]

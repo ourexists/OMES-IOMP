@@ -124,26 +124,25 @@ public class DWorkshopRealtimeManager implements WorkshopRealtimeManager {
 
     @Override
     public void realtimeHandle(List<WorkshopRealtime> targets) {
-        withWorkshopDataSyncMutation(() -> {
-            String tenantId = UserContext.getTenant().getTenantId();
-            for (WorkshopRealtime target : targets) {
-                if (!StringUtils.hasText(target.getId())) {
-                    throw new IllegalArgumentException("[WorkshopRealtime] id is required");
-                }
-                WorkshopRealtime source = get(target.getId());
-                if (source == null) {
-                    continue;
-                }
-                Set<String> oldGws = collectGwIds(source);
-                source.setAttrsRealtime(target.getAttrsRealtime());
-                source.setTime(new Date());
-                if (StringUtils.hasText(tenantId)) {
-                    source.setTenantId(tenantId);
-                }
-                Set<String> newGws = collectGwIds(source);
-                luaUpsertWorkshop(tenantId, source, oldGws, newGws);
+        // 单条写入由 Lua 保证原子。全量 reload 的锁不能串行全部上报，否则热路径会等满 30s。
+        String tenantId = UserContext.getTenant().getTenantId();
+        for (WorkshopRealtime target : targets) {
+            if (!StringUtils.hasText(target.getId())) {
+                throw new IllegalArgumentException("[WorkshopRealtime] id is required");
             }
-        });
+            WorkshopRealtime source = get(target.getId());
+            if (source == null) {
+                continue;
+            }
+            Set<String> oldGws = collectGwIds(source);
+            source.setAttrsRealtime(target.getAttrsRealtime());
+            source.setTime(new Date());
+            if (StringUtils.hasText(tenantId)) {
+                source.setTenantId(tenantId);
+            }
+            Set<String> newGws = collectGwIds(source);
+            luaUpsertWorkshop(tenantId, source, oldGws, newGws);
+        }
     }
 
     @Override
