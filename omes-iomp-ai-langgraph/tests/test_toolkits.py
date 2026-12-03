@@ -11,6 +11,17 @@ from app.toolkits.document import generate_excel, generate_pdf, generate_ppt, ge
 from app.toolkits.reader import read_excel
 
 
+def test_attachment_is_read_by_the_toolkit(tmp_path):
+    from app.toolkits import read_attachment
+
+    assert read_attachment("手册.txt", "泵压不超过 0.6".encode()) == "泵压不超过 0.6"
+    try:
+        read_attachment("图.png", b"not-a-text")
+        raise AssertionError("png should be rejected")
+    except BusinessError as ex:
+        assert "只支持" in str(ex)
+
+
 def test_tool_node_lists_the_five_kits():
     names = [tool.name for tool in agent_tools()]
     assert names == list(TOOL_NAMES)
@@ -26,6 +37,11 @@ def test_sql_stays_a_single_read():
     try:
         validate_select("select * from t_equip_collect")
         raise AssertionError("collect table should be rejected")
+    except BusinessError as ex:
+        assert "不能查询" in str(ex)
+    try:
+        validate_select("select body from ai.operator_fact")
+        raise AssertionError("operator facts should be rejected")
     except BusinessError as ex:
         assert "不能查询" in str(ex)
     engine = create_engine("sqlite://")

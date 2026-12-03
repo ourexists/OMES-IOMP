@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.ourexists.omes.device.mapper.EquipHealthIndicatorMapper">
+
+    <select id="summarizeByLevel" resultType="map">
+        select i.health_level as health_level,
+               count(*) as cnt,
+               coalesce(sum(i.score), 0) as score_sum
+        from t_equip_health_indicator i
+        <if test="workshopCodes != null">
+            inner join t_equip e on e.self_code = i.sn and e.tenant_id = #{tenantId}
+            and e.workshop_code in
+            <foreach collection="workshopCodes" item="code" open="(" separator="," close=")">
+                #{code}
+            </foreach>
+        </if>
+        where i.stat_time <![CDATA[>=]]> #{start}
+          and i.stat_time <![CDATA[<=]]> #{end}
+          and i.tenant_id = #{tenantId}
+        group by i.health_level
+    </select>
+
+</mapper>

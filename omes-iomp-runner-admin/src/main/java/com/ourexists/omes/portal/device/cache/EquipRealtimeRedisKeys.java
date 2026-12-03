@@ -68,6 +68,15 @@ public final class EquipRealtimeRedisKeys {
         return "{" + tenantId + "}omes:equip_rt:z_ws:*";
     }
 
+    /** 只含直接挂在该场景上的设备，不含下级。地图按末级场景计数用这个。 */
+    public static String workshopExact(String tenantId, String workshopSelfCode) {
+        return "{" + tenantId + "}omes:equip_rt:z_wex:" + workshopSelfCode;
+    }
+
+    public static String workshopExactPattern(String tenantId) {
+        return "{" + tenantId + "}omes:equip_rt:z_wex:*";
+    }
+
     public static String type(String tenantId, String productCode) {
         return "{" + tenantId + "}omes:equip_rt:z_type:" + productCode;
     }

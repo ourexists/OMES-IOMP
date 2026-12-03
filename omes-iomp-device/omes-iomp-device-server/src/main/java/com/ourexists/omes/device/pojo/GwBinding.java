@@ -1,5 +1,6 @@
 package com.ourexists.omes.device.pojo;
 
+import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.ourexists.era.framework.core.utils.CollectionUtil;
@@ -18,7 +19,7 @@ import java.util.List;
 @TableName("r_gw_binding")
 public class GwBinding {
 
-    @TableId
+    @TableId(type = IdType.INPUT)
     private String equipId;
 
     private String gwId;

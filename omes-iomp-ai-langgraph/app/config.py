@@ -59,20 +59,12 @@ class Settings(BaseSettings):
         "d41ab5d5775f90e753d2cba0b3099e6523c285864e64a2ac6c46cbdcdb216091",
         validation_alias=AliasChoices("OMES_INTERNAL_SERVICE_KEY"),
     )
-    vector_provider: str = Field("qdrant", validation_alias=AliasChoices("AGENT_VECTOR_PROVIDER"))
-    qdrant_host: str = Field("localhost", validation_alias=AliasChoices("QDRANT_HOST"))
-    qdrant_port: int = Field(6333, validation_alias=AliasChoices("QDRANT_PORT"))
-    qdrant_collection: str = Field(
-        "omes_inspection_kb_langgraph",
-        validation_alias=AliasChoices("QDRANT_COLLECTION"),
-    )
-    qdrant_api_key: str = Field("", validation_alias=AliasChoices("QDRANT_API_KEY"))
-    qdrant_use_tls: bool = Field(False, validation_alias=AliasChoices("QDRANT_USE_TLS"))
+    vector_provider: str = Field("postgres", validation_alias=AliasChoices("AGENT_VECTOR_PROVIDER"))
     top_k: int = Field(5, validation_alias=AliasChoices("AI_TOP_K"))
     max_history: int = Field(20, validation_alias=AliasChoices("AI_MAX_HISTORY"))
     memory_window: int = Field(6, validation_alias=AliasChoices("AI_MEMORY_WINDOW"))
+    fact_half_life_days: float = Field(30, validation_alias=AliasChoices("AI_FACT_HALF_LIFE_DAYS"))
     max_message_length: int = Field(2000, validation_alias=AliasChoices("AI_MAX_MESSAGE_LENGTH"))
-    session_db: Path = Field(ROOT / "data" / "sessions.db", validation_alias=AliasChoices("AI_SESSION_DB"))
     db_host: str = Field(_shared_db("db_host", "127.0.0.1:5432"), validation_alias=AliasChoices("db_host", "DB_HOST"))
     db_schema: str = Field(_shared_db("db_schema", "omes"), validation_alias=AliasChoices("db_schema", "DB_SCHEMA"))
     db_username: str = Field(_shared_db("db_username", "postgres"), validation_alias=AliasChoices("db_username", "DB_USERNAME"))
@@ -89,8 +81,3 @@ class Settings(BaseSettings):
         user = quote(self.db_username, safe="")
         password = quote(self.db_password, safe="")
         return f"postgresql://{user}:{password}@{self.db_host}/{self.db_schema}?sslmode=disable"
-
-    @property
-    def qdrant_url(self) -> str:
-        scheme = "https" if self.qdrant_use_tls else "http"
-        return f"{scheme}://{self.qdrant_host}:{self.qdrant_port}"

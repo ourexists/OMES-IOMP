@@ -31,8 +31,14 @@ declare global {
       logoType?: number
     }
 
+    interface Bounds {
+      getSouthWest(): Point
+      getNorthEast(): Point
+    }
+
     interface Map {
       centerAndZoom(point: Point, zoom: number): void
+      getBounds(): Bounds
       enableScrollWheelZoom(enable: boolean): void
       setMapStyleV2(style: MapStyleV2): void
       setCopyrightOffset?(

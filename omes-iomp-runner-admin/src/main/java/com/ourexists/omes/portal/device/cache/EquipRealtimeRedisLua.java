@@ -24,6 +24,7 @@ public final class EquipRealtimeRedisLua {
     private static final DefaultRedisScript<Long> CLEAR_TENANT_SCRIPT = new DefaultRedisScript<>();
     private static final DefaultRedisScript<Long> STRUCTURE_SCRIPT = new DefaultRedisScript<>();
     private static final DefaultRedisScript<Long> INTERCARD_SCRIPT = new DefaultRedisScript<>();
+    private static final DefaultRedisScript<String> SUM_INTERCARD_SCRIPT = new DefaultRedisScript<>();
 
     static {
         UPSERT_SCRIPT.setScriptText("""
@@ -113,6 +114,7 @@ public final class EquipRealtimeRedisLua {
                 redis.call('DEL', ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], ARGV[8], ARGV[9])
                 del_by_pattern(ARGV[10])
                 del_by_pattern(ARGV[11])
+                del_by_pattern(ARGV[12])
                 return 1
                 """);
         CLEAR_TENANT_SCRIPT.setResultType(Long.class);
@@ -132,6 +134,25 @@ public final class EquipRealtimeRedisLua {
 
         INTERCARD_SCRIPT.setScriptText("return redis.call('ZINTERCARD', #KEYS, unpack(KEYS))");
         INTERCARD_SCRIPT.setResultType(Long.class);
+        // KEYS: online, run, alarm, [type], workshop...  ARGV[1]=1 时 KEYS[4] 是类型索引
+        SUM_INTERCARD_SCRIPT.setScriptText("""
+                local hasType = ARGV[1] == '1'
+                local from = hasType and 5 or 4
+                local o, r, a = 0, 0, 0
+                for i = from, #KEYS do
+                  if hasType then
+                    o = o + redis.call('ZINTERCARD', 3, KEYS[1], KEYS[4], KEYS[i])
+                    r = r + redis.call('ZINTERCARD', 3, KEYS[2], KEYS[4], KEYS[i])
+                    a = a + redis.call('ZINTERCARD', 3, KEYS[3], KEYS[4], KEYS[i])
+                  else
+                    o = o + redis.call('ZINTERCARD', 2, KEYS[1], KEYS[i])
+                    r = r + redis.call('ZINTERCARD', 2, KEYS[2], KEYS[i])
+                    a = a + redis.call('ZINTERCARD', 2, KEYS[3], KEYS[i])
+                  end
+                end
+                return o .. ',' .. r .. ',' .. a
+                """);
+        SUM_INTERCARD_SCRIPT.setResultType(String.class);
     }
 
     private EquipRealtimeRedisLua() {
@@ -214,7 +235,8 @@ public final class EquipRealtimeRedisLua {
             String stopUiZsetKey,
             String alarmUiZsetKey,
             String workshopZsetPattern,
-            String typeZsetPattern) {
+            String typeZsetPattern,
+            String workshopExactPattern) {
         evalRaw(redisTemplate, CLEAR_TENANT_SCRIPT, List.of(idToSnHashKey), new byte[][]{
                 utf8(equipRealtimeKeyPattern),
                 utf8(gwToSnKeyPattern),
@@ -226,7 +248,8 @@ public final class EquipRealtimeRedisLua {
                 utf8(stopUiZsetKey),
                 utf8(alarmUiZsetKey),
                 utf8(workshopZsetPattern),
-                utf8(typeZsetPattern)
+                utf8(typeZsetPattern),
+                utf8(workshopExactPattern)
         });
     }
 
@@ -236,6 +259,42 @@ public final class EquipRealtimeRedisLua {
             return;
         }
         redisTemplate.execute(STRUCTURE_SCRIPT, keys, selfCode, Integer.toString(remCount));
+    }
+
+    /** 多个场景索引分别与在线/运行/告警求交后相加。typeKey 为空则不按类型收窄。 */
+    public static int[] sumWorkshopStates(
+            StringRedisTemplate redisTemplate,
+            String onlineKey,
+            String runKey,
+            String alarmKey,
+            String typeKey,
+            List<String> workshopKeys) {
+        int[] hit = new int[]{0, 0, 0};
+        if (workshopKeys == null || workshopKeys.isEmpty()) {
+            return hit;
+        }
+        boolean hasType = typeKey != null && !typeKey.isBlank();
+        List<String> keys = new java.util.ArrayList<>(workshopKeys.size() + 4);
+        keys.add(onlineKey);
+        keys.add(runKey);
+        keys.add(alarmKey);
+        if (hasType) {
+            keys.add(typeKey);
+        }
+        keys.addAll(workshopKeys);
+        String raw = redisTemplate.execute(SUM_INTERCARD_SCRIPT, keys, hasType ? "1" : "0");
+        if (raw == null || raw.isBlank()) {
+            return hit;
+        }
+        String[] parts = raw.split(",");
+        for (int i = 0; i < parts.length && i < 3; i++) {
+            try {
+                hit[i] = Integer.parseInt(parts[i].trim());
+            } catch (NumberFormatException ignored) {
+                hit[i] = 0;
+            }
+        }
+        return hit;
     }
 
     public static Long executeIntercard(StringRedisTemplate redisTemplate, List<String> keys) {

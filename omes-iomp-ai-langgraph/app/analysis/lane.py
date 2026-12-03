@@ -142,7 +142,7 @@ def open_download(sessions: SessionStore, file_id: str, operator: str) -> tuple[
     row = sessions.file_for(file_id, operator)
     if row is None:
         raise BusinessError("文件不存在")
-    root = (sessions.path.parent / "files").resolve()
+    root = (sessions.path / "files").resolve()
     path = Path(row["path"]).resolve()
     if root != path and root not in path.parents:
         raise BusinessError("文件不存在")
@@ -207,7 +207,7 @@ def _grouped(rows: list[dict], by: str) -> list[tuple[str, int]]:
 
 
 def _write_dataset(sessions: SessionStore, dataset_id: str, session_id: str, operator: str, rows: list[dict]) -> None:
-    folder = sessions.path.parent / "datasets"
+    folder = sessions.path / "datasets"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{dataset_id}.json"
     path.write_text(json.dumps(rows, ensure_ascii=False, default=str), encoding="utf-8")
@@ -215,7 +215,7 @@ def _write_dataset(sessions: SessionStore, dataset_id: str, session_id: str, ope
 
 
 def _write_files(sessions, session_id, operator, conclusion, rows, grouped, by, kind, formats) -> list[dict]:
-    folder = sessions.path.parent / "files"
+    folder = sessions.path / "files"
     folder.mkdir(parents=True, exist_ok=True)
     label = "等级" if by == "level" else "设备"
     summary_rows = [[name, count] for name, count in grouped]

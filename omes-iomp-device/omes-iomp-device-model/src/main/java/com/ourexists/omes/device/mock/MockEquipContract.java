@@ -11,9 +11,14 @@ public final class MockEquipContract {
     public static final String SITE_CODE = "MOCK-SITE";
     public static final String TOPIC = "omes/mock/equip";
     public static final String BROKER = "tcp://127.0.0.1:1883";
-    public static final int DEFAULT_COUNT = 1000;
-    public static final int PER_LINE = 10;
+    public static final int DEFAULT_COUNT = 40_000;
+    /** 每条产线 1000 台，4 万台是 40 条产线。 */
+    public static final int PER_LINE = 1000;
     public static final int LINES_PER_AREA = 10;
+    /** 发送端抬到该值即命中「温度过高」。正常读数保持在阈值以下。 */
+    public static final String ALARM_TEMP_NAME = "温度过高";
+    public static final String ALARM_TEMP_LIMIT = "80";
+    public static final double ALARM_TEMP = 90;
 
     public static final String KEY_CODE = "code";
     public static final String KEY_TIME = "time";

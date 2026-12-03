@@ -120,7 +120,7 @@ def create_app(
         knowledge = knowledge or KnowledgeBase(settings, model)
         chat = ChatService(
             settings,
-            SessionStore(settings.session_db),
+            SessionStore(settings.postgres_uri),
             Orchestrator(model, PortalClient(settings.portal_base_url), knowledge, settings.portal_tsv),
         )
     elif knowledge is None:

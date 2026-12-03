@@ -2,10 +2,11 @@ import json
 
 import uuid
 
-from langchain_core.messages import AIMessage, HumanMessage, trim_messages
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage, trim_messages
 
 from app.agents.graph import to_history
 from app.analysis import blocks_in, history_text, is_alarm_analysis, open_download, run as run_analysis
+from app.chat.facts import OperatorFacts
 from app.chat.sessions import SessionMemory, SessionStore, now_text
 from app.context import current_operator
 from app.errors import BusinessError
@@ -19,6 +20,13 @@ class ChatService:
         self.settings = settings
         self.sessions = sessions
         self.memory = SessionMemory(settings.postgres_uri)
+        knowledge = getattr(orchestrator, "knowledge", None)
+        embed = getattr(knowledge, "_embed_or_none", None)
+        self.facts = OperatorFacts(
+            settings.postgres_uri,
+            embed or (lambda _text: None),
+            settings.fact_half_life_days,
+        )
         self.orchestrator = orchestrator
         self.portal = getattr(orchestrator, "portal", None)
 
@@ -26,6 +34,8 @@ class ChatService:
         turn = self.prepare(body)
         history = self._history(turn["sessionId"])
         history.append(HumanMessage(content=turn["message"]))
+        if not self._analyzes(turn):
+            self._insert_facts(history, turn)
         outcome = self._turn(turn, history)
         return self.finish(turn, outcome)
 
@@ -64,6 +74,10 @@ class ChatService:
         history = self._history(turn["sessionId"], drop_last_answer=replace)
         if not replace:
             history.append(HumanMessage(content=turn["message"]))
+        if selected or not self._analyzes(turn):
+            self._insert_facts(history, turn)
+            if turn.get("memory"):
+                yield ("memory", turn["memory"])
         outcome = None
         if selected:
             source = self.orchestrator.events(history, selected)
@@ -142,9 +156,10 @@ class ChatService:
         else:
             session_id = str(session_id).strip()
         self._auto_title(session_id, message or file_text.split("\n", 1)[0])
+        typed = message
         if file_text:
             message = f"{message}\n\n{file_text}".strip() if message else file_text
-        return {"sessionId": session_id, "message": message}
+        return {"sessionId": session_id, "message": message, "typed": typed}
 
     def finish(self, turn: dict, outcome, replace: bool = False) -> dict:
         thought = outcome.thought or ""
@@ -163,11 +178,17 @@ class ChatService:
         if thought.strip():
             stamped.append(_stamped(AIMessage(content=thought), "assistant-thought"))
         stamped.append(_stamped(AIMessage(content=response["finalAnswer"]), "assistant-final"))
+        note = turn.get("memory")
+        if note:
+            previous = [] if replace else self._drop_memory(turn["sessionId"])
+            stamped = [*previous, *stamped, _stamped(SystemMessage(content=note), "memory")]
         if replace:
             self.memory.replace_after_last_user(turn["sessionId"], stamped)
         else:
             self.memory.append(turn["sessionId"], stamped)
         self.sessions.touch(turn["sessionId"])
+        if not self._analyzes(turn):
+            self._remember(turn, response["finalAnswer"])
         return response
 
     def open_file(self, file_id: str):
@@ -210,7 +231,46 @@ class ChatService:
             max_tokens=self.settings.memory_window_messages,
             token_counter=len,
             strategy="last",
+            include_system=True,
         )
+
+    def _insert_facts(self, history, turn) -> None:
+        typed = str(turn.get("typed") or "").strip()
+        if not typed:
+            return
+        try:
+            note = self.facts.recall(current_operator(), typed)
+        except Exception:
+            return
+        if not note:
+            return
+        turn["memory"] = note
+        message = SystemMessage(content=note, additional_kwargs={"role": "memory"})
+        if history and _is_memory(history[0]):
+            history[0] = message
+        else:
+            history.insert(0, message)
+
+    def _drop_memory(self, session_id: str) -> list:
+        removals = []
+        for message in self.memory.messages(session_id):
+            extra = getattr(message, "additional_kwargs", None) or {}
+            if extra.get("role") == "memory" and getattr(message, "id", None):
+                removals.append(RemoveMessage(id=message.id))
+        return removals
+
+    def _remember(self, turn, answer: str) -> None:
+        # shortcut: distill blocks the reply; move it off the request when this call shows up in latency
+        typed = str(turn.get("typed") or "").strip()
+        if not typed:
+            return
+        model = getattr(self.orchestrator, "model", None)
+        if model is None:
+            return
+        try:
+            self.facts.distill(model, current_operator(), turn["sessionId"], typed, answer or "")
+        except Exception:
+            return
 
     def _assert_owns(self, session_id, operator: str) -> None:
         if not session_id or not str(session_id).strip():
@@ -233,6 +293,11 @@ class ChatService:
         generated = _title(message)
         if generated:
             self.sessions.update_title(session_id, generated)
+
+
+def _is_memory(message) -> bool:
+    extra = getattr(message, "additional_kwargs", None) or {}
+    return extra.get("role") == "memory"
 
 
 def _same(stored, current) -> bool:

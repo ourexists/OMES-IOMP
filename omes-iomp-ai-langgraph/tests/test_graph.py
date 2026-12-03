@@ -95,7 +95,6 @@ def test_router_streams_thinking_before_the_id_is_chosen(tmp_path):
         vector_provider="memory",
         base_url="http://127.0.0.1:9/v1",
         internal_key="",
-        session_db=tmp_path / "sessions.db",
     )
     orchestrator = Orchestrator(
         StreamingModel(),
@@ -130,7 +129,6 @@ def test_context_summary_streams_as_thinking(tmp_path):
         vector_provider="memory",
         base_url="http://127.0.0.1:9/v1",
         internal_key="",
-        session_db=tmp_path / "sessions.db",
     )
     orchestrator = Orchestrator(
         ScriptModel("device-agent"),
@@ -151,7 +149,6 @@ def test_router_graph_runs_the_selected_agent(tmp_path):
         vector_provider="memory",
         base_url="http://127.0.0.1:9/v1",
         internal_key="",
-        session_db=tmp_path / "sessions.db",
     )
     orchestrator = Orchestrator(
         ScriptModel("先看设备\ndevice-agent"),

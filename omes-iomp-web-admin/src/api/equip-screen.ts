@@ -1,8 +1,5 @@
-import { post, postPage } from '@/api/request'
-import type { EquipRecord } from '@/api/device'
+import { post } from '@/api/request'
 import type { EquipTrendPoint } from '@/api/overview'
-import type { HealthIndicatorRecord } from '@/api/equip-health'
-import { fetchHealthIndicatorsByStatTime } from '@/api/equip-health'
 
 export interface EquipStateSnapshotQuery {
   startDate: string
@@ -21,28 +18,21 @@ export function fetchEquipStateSnapshotTrend(query: EquipStateSnapshotQuery) {
   })
 }
 
-export async function fetchScreenHealthSummary(workshopCode?: string | null) {
+export async function fetchScreenHealthSummary(workshopCode?: string | null): Promise<HealthSummary> {
   const statTime = new Date()
   statTime.setHours(0, 0, 0, 0)
-  const statTimeStr = formatStatTime(statTime)
-
-  let list = await fetchHealthIndicatorsByStatTime(statTimeStr)
-
-  if (workshopCode) {
-    const page = await postPage<EquipRecord>('/equip/selectByPage', {
-      workshopCode,
-      needWorkshopCascade: true,
-      requirePage: false,
-    })
-    const snSet = new Set(
-      (page?.records ?? []).map((item) => item.selfCode).filter(Boolean) as string[],
-    )
-    if (snSet.size > 0) {
-      list = list.filter((item) => item.sn && snSet.has(item.sn))
-    }
+  const summary = await post<HealthSummary>('/equipHealth/summarize', {
+    statTime: formatStatTime(statTime),
+    workshopCode: workshopCode || null,
+    needWorkshopCascade: true,
+  })
+  return {
+    healthy: summary?.healthy ?? 0,
+    attention: summary?.attention ?? 0,
+    warning: summary?.warning ?? 0,
+    fault: summary?.fault ?? 0,
+    avgScore: summary?.avgScore ?? null,
   }
-
-  return summarizeHealth(list)
 }
 
 function formatStatTime(date: Date): string {
@@ -58,15 +48,3 @@ export interface HealthSummary {
   avgScore: number | null
 }
 
-function summarizeHealth(list: HealthIndicatorRecord[]): HealthSummary {
-  const healthy = list.filter((d) => (d.healthLevel ?? 0) === 0).length
-  const attention = list.filter((d) => (d.healthLevel ?? 0) === 1).length
-  const warning = list.filter((d) => (d.healthLevel ?? 0) === 2).length
-  const fault = list.filter((d) => (d.healthLevel ?? 0) === 3).length
-  const total = list.length
-  const avgScore =
-    total > 0
-      ? Math.round(list.reduce((sum, d) => sum + (d.score ?? 0), 0) / total)
-      : null
-  return { healthy, attention, warning, fault, avgScore }
-}

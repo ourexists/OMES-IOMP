@@ -66,6 +66,12 @@ public class EquipHealthController {
         return res;
     }
 
+    @Operation(summary = "按统计日汇总健康等级，不逐台拉指标、也不逐台扣巡检分")
+    @PostMapping("summarize")
+    public JsonResponseEntity<EquipHealthSummaryDto> summarize(@RequestBody EquipHealthSummaryQuery query) {
+        return equipHealthFeign.summarize(query);
+    }
+
     @Operation(summary = "查询所有健康规则模板")
     @GetMapping("listTemplates")
     public JsonResponseEntity<List<EquipHealthRuleTemplateDto>> listTemplates() {

@@ -74,7 +74,7 @@
 
 移动端是 [uni-app x](omes-iomp-app/README.md)，面向小程序和 Android。默认底部为设备、场景、消息和我的，可查看设备详情、采集值、运行状态、场景组态和 GIS。巡检任务页已实现，默认 Tab 未挂出巡检入口。
 
-[AI 服务](omes-iomp-ai-langgraph/README.md) 用 Python 和 LangGraph 独立部署，默认端口 `10012`。对话先按问题路由到一个只读执行器：设备、告警、巡检、场景、健康、生产计划、产线原料、消息同步或知识库。巡检知识库提供重建索引、入库和问答，默认向量库为 Qdrant，集合名 `omes_inspection_kb_langgraph`。模型走 OpenAI 兼容接口，默认是本机 Ollama。浏览器经 SAS 访问 `/inspection/ai/**`，由网关转到 AI 服务（`OMES_AI_URL`，默认 `http://127.0.0.1:10012`）。管理端菜单为「AI助手」和「AI知识库」。
+[AI 服务](omes-iomp-ai-langgraph/README.md) 用 Python 和 LangGraph 独立部署，默认端口 `10012`。对话先按问题路由到一个只读执行器：设备、告警、巡检、场景、健康、生产计划、产线原料、消息同步或知识库。巡检知识库提供重建索引、入库和问答，向量存在 PostgreSQL（pgvector）。模型走 OpenAI 兼容接口，默认是本机 Ollama。浏览器经 SAS 访问 `/inspection/ai/**`，由网关转到 AI 服务（`OMES_AI_URL`，默认 `http://127.0.0.1:10012`）。管理端菜单为「AI助手」和「AI知识库」。
 
 ## 进程与端口
 
@@ -118,7 +118,7 @@ SAS 校验令牌后把业务 API 转发到 Admin，把 `/inspection/ai/**` 转�
 - 后端使用 JDK 21、Maven。父 POM 为 `com.ourexists.era:era-parent:2024.0.2.0-SNAPSHOT`，相对路径 `../era/pom.xml`。构建前准备 Era 源码或可解析的私有制品源。
 - Flink 作业字节码目标为 17，集群使用 JDK 17、Flink 1.20.1。本机 `java -jar` 可用 JDK 17 或 21。
 - 管理端为 Vue、TypeScript、Vite、Ant Design Vue。Node.js 需满足其锁文件中的 engines（`^22.18.0` 或 `>=24.11.0`）。移动端使用 HBuilderX。
-- 默认数据库为 PostgreSQL。仓库另有 MySQL、SQL Server、SQLite 的 profile 文件。另需 Redis 和 RabbitMQ。AI 使用知识库时另需 Qdrant。对象存储不是默认文件方案，档案图片走本地目录。
+- 默认数据库为 PostgreSQL。仓库另有 MySQL、SQL Server、SQLite 的 profile 文件。另需 Redis 和 RabbitMQ。AI 知识库向量用同一套 PostgreSQL 的 pgvector。对象存储不是默认文件方案，档案图片走本地目录。
 
 认证服务已包含在本仓库中。以下命令在 `omes-iomp` 目录执行：
 
@@ -162,7 +162,7 @@ Dockerfile、Compose 和脚本在 [docker](docker/README.md)。在 `omes-iomp` �
 .\docker\docker.ps1 down
 ```
 
-Linux / macOS 使用 `bash docker/docker.sh` 和相同子命令。脚本读取 `omes-iomp` 根目录的 `.env`；该文件不存在时，从 `docker` 目录的环境变量模板复制。模板文件名以 [docker/README.md](docker/README.md) 为准。Compose 的 app profile 包含 PostgreSQL、Redis、RabbitMQ、Qdrant、Admin、AI、SAS、Web 和 Mock，默认映射 Web `8080`、SAS `9400`、Admin `10010`、AI `10012`。Mock 不映射端口，向宿主机 EMQX 的 `1883` 发布。Flink 作业和 WuKongIM 不在这组服务里。客服编排见 [docker/im](docker/im/README.md)。
+Linux / macOS 使用 `bash docker/docker.sh` 和相同子命令。脚本读取 `omes-iomp` 根目录的 `.env`；该文件不存在时，从 `docker` 目录的环境变量模板复制。模板文件名以 [docker/README.md](docker/README.md) 为准。Compose 的 app profile 包含 PostgreSQL、Redis、RabbitMQ、Admin、AI、SAS、Web 和 Mock，默认映射 Web `8080`、SAS `9400`、Admin `10010`、AI `10012`。Mock 不映射端口，向宿主机 EMQX 的 `1883` 发布。Flink 作业和 WuKongIM 不在这组服务里。客服编排见 [docker/im](docker/im/README.md)。
 
 ## 相关文档
 

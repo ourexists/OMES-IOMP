@@ -25,6 +25,15 @@ def read_word(path: str) -> str:
     return _read_docx(_bytes(path))
 
 
+def read_text(path: str) -> str:
+    from app.knowledge.store import _decode_text
+
+    text = _decode_text(_bytes(path)).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        raise BusinessError("文件里没有可入库的文字")
+    return text
+
+
 def _bytes(path: str) -> bytes:
     file = Path(path)
     if not file.is_file():

@@ -20,13 +20,18 @@ import java.time.ZoneOffset;
 
 /**
  * 每轮按 MOCK0001 起发布 count 台设备。约一成停机，其余运行。
- * 温度、压力、液位按轮次步进，避免和发布周期取模后停在同一个值。
+ * 温度、压力、液位按设备和轮次拉开。约 0.4% 抬高温度触发报警，约 0.25% 停报直到被判离线，窗口到了就换一批。
  */
 @Component
 public class MockMqttPublisher implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(MockMqttPublisher.class);
     private static final ZoneOffset ZONE = ZoneOffset.ofHours(8);
+    /** 长于默认离线超时（120 秒），停报约 5 分钟后恢复。 */
+    static final int OFFLINE_HOLD_SECONDS = 300;
+    static final int ALARM_HOLD_SECONDS = 300;
+    private static final int ALARM_EVERY = 250;
+    private static final int OFFLINE_EVERY = 400;
 
     @Value("${omes.mock.broker}")
     private String broker;
@@ -112,27 +117,69 @@ public class MockMqttPublisher implements ApplicationRunner {
 
     private void publishRound(MqttClient client, int round) throws MqttException {
         long start = System.currentTimeMillis();
+        int step = round / Math.max(periodSeconds, 1);
+        String time = OffsetDateTime.now(ZONE).toString();
+        int published = 0;
         for (int i = 1; i <= count; i++) {
+            double[] point = sample(i, step, periodSeconds);
+            if (point == null) {
+                continue;
+            }
             int run = i % 10 == 0 ? 0 : 1;
-            int step = round / Math.max(periodSeconds, 1);
-            double[] point = point(i, step);
-            String time = OffsetDateTime.now(ZONE).toString();
             byte[] body = MockEquipPayload.json(
                     MockEquipContract.deviceCode(i), time, run, point[0], point[1], point[2])
                     .getBytes(StandardCharsets.UTF_8);
             MqttMessage message = new MqttMessage(body);
             message.setQos(0);
             client.publish(topic, message);
+            published++;
         }
-        log.info("mock mqtt published {} devices in {} ms", count, System.currentTimeMillis() - start);
+        log.info("mock mqtt published {}/{} devices in {} ms",
+                published, count, System.currentTimeMillis() - start);
     }
 
-    /** 下标 0/1/2 为温度、压力、液位。相邻 step 三个值都变。 */
+    /** 停报返回 null。报警时温度抬到规则阈值以上，其余读数仍按设备区分。 */
+    static double[] sample(int index1, int step, int periodSeconds) {
+        if (offline(index1, step, holdSteps(periodSeconds, OFFLINE_HOLD_SECONDS))) {
+            return null;
+        }
+        double[] point = point(index1, step);
+        if (alarming(index1, step, holdSteps(periodSeconds, ALARM_HOLD_SECONDS))) {
+            point[0] = MockEquipContract.ALARM_TEMP;
+        }
+        return point;
+    }
+
+    static int holdSteps(int periodSeconds, int holdSeconds) {
+        int period = Math.max(periodSeconds, 1);
+        return Math.max(1, (holdSeconds + period - 1) / period);
+    }
+
+    static boolean alarming(int index1, int step, int holdSteps) {
+        int window = step / Math.max(holdSteps, 1);
+        return Math.floorMod(index1 + window, ALARM_EVERY) == 0;
+    }
+
+    static boolean offline(int index1, int step, int holdSteps) {
+        int window = step / Math.max(holdSteps, 1);
+        return Math.floorMod(index1 * 3 + window, OFFLINE_EVERY) == 0;
+    }
+
+    /** 下标 0/1/2 为温度、压力、液位。相邻设备和相邻 step 三个值都变，正常温度低于报警阈值。 */
     static double[] point(int index1, int step) {
-        double temp = 20 + (index1 % 25) + (step % 8);
-        double pressure = Math.round((0.30 + (index1 % 7) * 0.05 + (step % 6) * 0.02) * 100) / 100.0;
-        double level = Math.round((0.8 + (index1 % 9) * 0.2 + (step % 5) * 0.1) * 10) / 10.0;
+        int tempMix = mix(index1, 11);
+        int pressureMix = mix(index1, 23);
+        int levelMix = mix(index1, 47);
+        double temp = Math.round((15 + (tempMix % 500) * 0.1 + (step % 8) * 0.3) * 10) / 10.0;
+        double pressure = Math.round((0.12 + (pressureMix % 100) * 0.008 + (step % 6) * 0.015) * 100) / 100.0;
+        double level = Math.round((0.3 + (levelMix % 50) * 0.1 + (step % 5) * 0.1) * 10) / 10.0;
         return new double[]{temp, pressure, level};
+    }
+
+    private static int mix(int index1, int salt) {
+        int mixed = index1 * salt;
+        mixed ^= mixed >>> 16;
+        return mixed & 0x7fffffff;
     }
 
     private static void close(MqttClient client) {

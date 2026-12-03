@@ -1,5 +1,5 @@
 ﻿<script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   EnvironmentOutlined,
@@ -20,6 +20,9 @@ import {
 } from '@/utils/workshop-tree'
 
 const SEARCH_DEBOUNCE_MS = 250
+const DEFAULT_EXPAND_DEPTH = 1
+/** 与 .ant-tree-treenode 高度一致；a-tree 只有 height > 0 才走虚拟列表 */
+const TREE_ITEM_HEIGHT = 36
 
 const { t } = useI18n()
 
@@ -44,11 +47,12 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
-const treeData = ref<WorkshopNode[]>([])
+const treeData = shallowRef<WorkshopNode[]>([])
 const nodeByCode = shallowRef(new Map<string, WorkshopNode>())
+const expandableKeys = shallowRef<string[]>([])
 const selectedKeys = ref<string[]>([])
 const expandedKeys = ref<string[]>([])
-const expandAll = ref(true)
+const expandAll = ref(false)
 const searchKeyword = ref('')
 const debouncedSearch = ref('')
 
@@ -109,6 +113,24 @@ const displayTreeData = computed(() => {
   return filterWorkshopTree(treeData.value, keyword)
 })
 
+const activeExpandableKeys = computed(() => {
+  if (searchActive.value) {
+    return collectExpandableKeys(displayTreeData.value)
+  }
+  return expandableKeys.value
+})
+
+/** 填满或嵌入时把可视高度交给 a-tree，只挂载屏幕内的节点 */
+const treeVirtualHeight = computed(() => {
+  if (props.embedded) {
+    return props.treeHeight ?? 360
+  }
+  if (isFill.value && treeScrollHeight.value > 0) {
+    return treeScrollHeight.value
+  }
+  return undefined
+})
+
 const searchMatchKeys = computed(() => {
   const keyword = debouncedSearch.value.trim().toLowerCase()
   if (!keyword) {
@@ -121,25 +143,24 @@ const treeReady = computed(() => {
   if (!displayTreeData.value.length) {
     return false
   }
-  if (!isFill.value) {
-    return true
+  if (props.embedded || isFill.value) {
+    return (treeVirtualHeight.value ?? 0) > 0
   }
-  return treeScrollHeight.value > 0
+  return true
 })
 
 function rebuildIndex(nodes: WorkshopNode[]) {
   const index = buildWorkshopTreeIndex(nodes)
   nodeByCode.value = index.nodeByCode
+  expandableKeys.value = index.expandableKeys
 }
 
 function syncExpandedKeys() {
-  if (searchActive.value) {
-    expandedKeys.value = collectExpandableKeys(displayTreeData.value)
+  if (searchActive.value || expandAll.value) {
+    expandedKeys.value = activeExpandableKeys.value.slice()
     return
   }
-  if (expandAll.value) {
-    expandedKeys.value = collectExpandableKeys(treeData.value)
-  }
+  expandedKeys.value = collectExpandableKeys(treeData.value, DEFAULT_EXPAND_DEPTH)
 }
 
 function flushSearch() {
@@ -169,7 +190,7 @@ function expandToSelected(selfCode?: string | null) {
 }
 
 function applyTreeData(nodes: WorkshopNode[], options?: { autoSelect?: boolean }) {
-  treeData.value = nodes
+  treeData.value = toRaw(nodes)
   rebuildIndex(treeData.value)
   syncExpandedKeys()
   emit('tree-loaded', nodes)
@@ -210,7 +231,7 @@ function onSelect(keys: string[]) {
 
 function expandAllNodes() {
   expandAll.value = true
-  expandedKeys.value = collectExpandableKeys(treeData.value)
+  expandedKeys.value = expandableKeys.value.slice()
 }
 
 function collapseAllNodes() {
@@ -220,8 +241,8 @@ function collapseAllNodes() {
 
 function onExpandedKeysChange(keys: string[]) {
   expandedKeys.value = keys
-  const allKeys = collectExpandableKeys(treeData.value)
-  expandAll.value = allKeys.length > 0 && keys.length >= allKeys.length
+  const allCount = activeExpandableKeys.value.length
+  expandAll.value = allCount > 0 && keys.length >= allCount
 }
 
 watch(
@@ -249,7 +270,6 @@ watch(searchKeyword, (value) => {
   searchDebounceTimer = setTimeout(() => {
     searchDebounceTimer = null
     debouncedSearch.value = value
-    syncExpandedKeys()
   }, SEARCH_DEBOUNCE_MS)
 })
 
@@ -313,6 +333,7 @@ onUnmounted(() => {
       'is-fill': isFill,
       'is-screen': variant === 'screen',
     }"
+    :style="{ '--tree-item-height': `${TREE_ITEM_HEIGHT}px` }"
   >
     <div class="tree-search-row">
       <a-input
@@ -357,12 +378,15 @@ onUnmounted(() => {
     <div ref="treeBodyRef" class="tree-body">
       <div
         class="tree-container is-scroll tree-spin"
-        :class="{ 'is-filtering': searchActive }"
+        :class="{ 'is-filtering': searchActive, 'is-virtual': treeVirtualHeight }"
         :style="treeContainerStyle"
       >
         <a-tree
           v-if="treeReady"
           :tree-data="displayTreeData"
+          :height="treeVirtualHeight"
+          :item-height="TREE_ITEM_HEIGHT"
+          virtual
           :selected-keys="selectedKeys"
           :expanded-keys="expandedKeys"
           :field-names="{ title: 'name', key: 'selfCode', children: 'children' }"
@@ -493,6 +517,11 @@ onUnmounted(() => {
   background: transparent;
 }
 
+.tree-container.is-scroll.is-virtual {
+  overflow: hidden;
+  padding: 0;
+}
+
 .tree-container.is-scroll::-webkit-scrollbar {
   width: 6px;
 }
@@ -529,6 +558,25 @@ onUnmounted(() => {
 .tree-container :deep(.ant-tree-treenode) {
   padding: 2px 0;
   border-radius: var(--omes-radius-sm);
+}
+
+.tree-container.is-virtual :deep(.ant-tree-list .ant-tree-treenode) {
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--tree-item-height);
+  min-height: var(--tree-item-height);
+  max-height: var(--tree-item-height);
+  margin: 0;
+  padding: 2px 2px 2px 6px;
+  overflow: hidden;
+}
+
+.tree-container.is-virtual :deep(.ant-tree-list-scrollbar-show) {
+  display: block !important;
+}
+
+.tree-container.is-virtual :deep(.ant-tree-list-scrollbar-thumb) {
+  background: rgba(0, 0, 0, 0.15) !important;
 }
 
 .tree-container :deep(.ant-tree-node-content-wrapper) {
@@ -636,6 +684,10 @@ onUnmounted(() => {
 
 .workshop-tree.is-screen .tree-container.is-scroll::-webkit-scrollbar-thumb {
   background: rgba(91, 243, 249, 0.28);
+}
+
+.workshop-tree.is-screen .tree-container.is-virtual :deep(.ant-tree-list-scrollbar-thumb) {
+  background: rgba(91, 243, 249, 0.28) !important;
 }
 
 .workshop-tree.is-screen .tree-container :deep(.ant-tree-node-content-wrapper) {

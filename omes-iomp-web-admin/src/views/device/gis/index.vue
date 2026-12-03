@@ -9,13 +9,12 @@ import {
   EnvironmentOutlined,
   ReloadOutlined, WifiOutlined,
 } from '@ant-design/icons-vue'
-import type { EquipRecord, WorkshopNode } from '@/api/device'
-import { fetchEquipGisList, fetchEquipTypes } from '@/api/device'
+import type { EquipRecord, MapBounds, SceneMapPoint, WorkshopNode } from '@/api/device'
+import { fetchEquipRealtimeList, fetchEquipTypes, fetchSceneMap } from '@/api/device'
 import WorkshopTree from '@/components/WorkshopTree.vue'
 import BaiduEquipGisMap from '@/components/map/BaiduEquipGisMap.vue'
 import { hasBaiduMapAk } from '@/config/baidu-map'
 import { filterEquipWithCoords } from '@/utils/equip-gis'
-import { mergeEquipRealtimeList } from '@/utils/equip-realtime'
 import { mapOptions } from '@/utils/options'
 import { message } from 'ant-design-vue'
 
@@ -27,7 +26,9 @@ const GIS_POLL_MS = 5000
 const selectedWorkshop = ref<WorkshopNode | null>(null)
 const listLoading = ref(false)
 const initialLoading = ref(true)
-const sourceList = shallowRef<EquipRecord[]>([])
+const scenePoints = shallowRef<SceneMapPoint[]>([])
+const stripDevices = shallowRef<EquipRecord[]>([])
+let mapBounds: MapBounds | null = null
 const typeOptions = ref<{ value: string | number; label: string }[]>([])
 const fitViewKey = ref(0)
 const mapStageRef = ref<HTMLElement | null>(null)
@@ -46,32 +47,11 @@ let loadRequestId = 0
 let silentLoading = false
 let pageAlive = true
 
-const mappedDevices = shallowRef<EquipRecord[]>([])
-
-function refreshMappedDevices() {
-  mappedDevices.value = filterEquipWithCoords(sourceList.value)
-}
+const mappedCount = computed(() => scenePoints.value.reduce((sum, item) => sum + (item.total ?? 0), 0))
 
 const workshopLabel = computed(() => selectedWorkshop.value?.name?.trim() || t('gisPage.allWorkshops'))
 
 const mapAkReady = computed(() => hasBaiduMapAk())
-
-function applyEquipList(nextList: EquipRecord[], silent: boolean) {
-  if (!pageAlive) {
-    return
-  }
-  const normalized = Array.isArray(nextList) ? nextList : []
-  if (silent) {
-    const merged = mergeEquipRealtimeList(sourceList.value, normalized)
-    if (merged !== null) {
-      sourceList.value = merged
-      refreshMappedDevices()
-    }
-    return
-  }
-  sourceList.value = normalized
-  refreshMappedDevices()
-}
 
 async function loadTypes() {
   const types = await fetchEquipTypes()
@@ -93,16 +73,21 @@ async function loadData(options: { silent?: boolean; fitView?: boolean } = {}) {
     silentLoading = true
   }
   try {
-    const list = await fetchEquipGisList({
+    const filter = {
       workshopCode: selectedWorkshop.value?.selfCode ?? null,
       name: searchForm.name.trim() || undefined,
       selfCode: searchForm.selfCode.trim() || undefined,
       type: searchForm.type,
-    })
+    }
+    const [points, strip] = await Promise.all([
+      fetchSceneMap(filter, mapBounds),
+      fetchEquipRealtimeList({ ...filter, page: 1, pageSize: 24 }),
+    ])
     if (requestId !== loadRequestId || !pageAlive) {
       return
     }
-    applyEquipList(list, silent)
+    scenePoints.value = points ?? []
+    stripDevices.value = filterEquipWithCoords(strip.records ?? [])
     if (options.fitView) {
       fitViewKey.value += 1
     }
@@ -127,6 +112,11 @@ function refreshMapSize() {
   void nextTick(() => {
     gisMapRef.value?.refreshMapSize()
   })
+}
+
+function onMapView(bounds: MapBounds) {
+  mapBounds = bounds
+  void loadData({ silent: scenePoints.value.length > 0 })
 }
 
 function onMapReady() {
@@ -174,7 +164,7 @@ function startPolling() {
     return
   }
   pollTimer = setInterval(() => {
-    if (document.hidden || listLoading.value) {
+    if (document.hidden || listLoading.value || mapBounds == null) {
       return
     }
     void loadData({ silent: true })
@@ -210,7 +200,6 @@ onMounted(async () => {
   await nextTick()
   updateMapHeight()
   refreshMapSize()
-  void loadData({ fitView: true })
   startPolling()
 })
 
@@ -256,7 +245,7 @@ onUnmounted(() => {
           <template #extra>
             <a-space :size="8" wrap>
               <a-tag color="processing">
-                {{ t('gisPage.onMap', { count: mappedDevices.length }) }}
+                {{ t('gisPage.onMap', { count: mappedCount }) }}
               </a-tag>
               <span class="equip-live-badge">
                 <WifiOutlined class="equip-live-badge__icon" />
@@ -348,29 +337,30 @@ onUnmounted(() => {
                   v-else-if="mapMountReady"
                   ref="gisMapRef"
                   :height="mapHeight"
-                  :devices="mappedDevices"
+                  :points="scenePoints"
                   :fit-view-key="fitViewKey"
                   @ready="onMapReady"
+                  @view="onMapView"
                 />
-                <div v-if="mapAkReady && !initialLoading && mappedDevices.length === 0" class="map-stage__empty">
+                <div v-if="mapAkReady && !initialLoading && scenePoints.length === 0" class="map-stage__empty">
                   {{ t('gisPage.emptyCoords') }}
                 </div>
               </div>
             </div>
 
-            <div v-if="mappedDevices.length" class="gis-device-strip">
+            <div v-if="stripDevices.length" class="gis-device-strip">
               <span class="gis-device-strip__label">{{ t('gisPage.deviceList') }}</span>
               <a-space :size="6" wrap>
                 <a-tag
-                  v-for="item in mappedDevices.slice(0, 24)"
+                  v-for="item in stripDevices"
                   :key="item.id"
                   class="gis-device-tag"
                   @click="openDetail(item)"
                 >
                   {{ item.name || item.selfCode }}
                 </a-tag>
-                <span v-if="mappedDevices.length > 24" class="gis-device-strip__more">
-                  {{ t('gisPage.moreDevices', { count: mappedDevices.length - 24 }) }}
+                <span v-if="mappedCount > stripDevices.length" class="gis-device-strip__more">
+                  {{ t('gisPage.moreDevices', { count: mappedCount - stripDevices.length }) }}
                 </span>
               </a-space>
             </div>

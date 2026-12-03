@@ -60,4 +60,10 @@ public class EquipPageQuery extends PageQuery {
     private Integer runState;
 
     private Integer alarmState;
+
+    /** 地图视野，WGS84。有值时按 PostGIS 范围取场景。 */
+    private Double minLng;
+    private Double minLat;
+    private Double maxLng;
+    private Double maxLat;
 }

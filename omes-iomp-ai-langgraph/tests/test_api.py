@@ -34,11 +34,8 @@ def _app(tmp_path):
         internal_key="test-key",
         vector_provider="memory",
         base_url="http://127.0.0.1:9/v1",
-        session_db=tmp_path / "sessions.db",
-        qdrant_host="127.0.0.1",
-        qdrant_port=9,
     )
-    sessions = SessionStore(settings.session_db)
+    sessions = SessionStore(settings.postgres_uri)
     knowledge = KnowledgeBase(settings)
     chat = ChatService(settings, sessions, FakeOrchestrator())
     return create_app(settings, chat, knowledge), knowledge
@@ -412,11 +409,10 @@ def test_copilot_reads_an_attached_text_file(tmp_path):
 def test_history_matches_java_window(tmp_path):
     settings = Settings(
         internal_key="",
-        session_db=tmp_path / "s.db",
         vector_provider="memory",
         base_url="http://127.0.0.1:9/v1",
     )
-    store = SessionStore(settings.session_db)
+    store = SessionStore(settings.postgres_uri)
     session_id = store.create_session("t", "u")
     service = ChatService(settings, store, FakeOrchestrator())
     try:
@@ -485,13 +481,13 @@ def test_openai_embeddings_use_the_langchain_client(monkeypatch):
 
 
 def test_session_store_isolates_operators(tmp_path):
-    store = SessionStore(tmp_path / "s.db")
+    store = SessionStore(Settings().postgres_uri)
     tokens = push({}, "u1")
     try:
         from app.chat import ChatService
         from app.config import Settings
 
-        settings = Settings(internal_key="", session_db=tmp_path / "s.db", vector_provider="memory", base_url="http://127.0.0.1:9/v1")
+        settings = Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:9/v1")
         service = ChatService(settings, store, FakeOrchestrator())
         first = service.prepare({"message": "你好"})
         assert store.get_session(first["sessionId"])["title"] == "你好"

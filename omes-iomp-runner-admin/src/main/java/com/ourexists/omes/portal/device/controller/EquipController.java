@@ -24,6 +24,7 @@ import com.ourexists.omes.portal.device.EquipUserWorkshopLimit;
 import com.ourexists.omes.portal.device.model.EquipCountDto;
 import com.ourexists.omes.portal.device.model.EquipRealtimePageQuery;
 import com.ourexists.omes.portal.device.model.RealtimePagination;
+import com.ourexists.omes.portal.device.model.SceneMapPoint;
 import com.ourexists.omes.portal.device.service.EquipRealtimeQueryService;
 import com.ourexists.omes.portal.device.protocol.ProtocolManagerRunner;
 import com.ourexists.omes.portal.device.protocol.dgw.DgwHttpConnectSupport;
@@ -145,6 +146,16 @@ public class EquipController {
             r.add(new MapDto().setId(value.getCode().toString()).setName(value.getDesc()));
         }
         return JsonResponseEntity.success(r);
+    }
+
+    @Operation(summary = "场景地图点", description = "按有经纬度的场景聚合，不返回设备明细")
+    @PostMapping("selectSceneMap")
+    public JsonResponseEntity<List<SceneMapPoint>> selectSceneMap(@RequestBody EquipPageQuery dto) {
+        try {
+            return JsonResponseEntity.success(equipRealtimeQueryService.selectSceneMap(dto));
+        } catch (EraCommonException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     @Operation(summary = "统计实时数据", description = "统计实时数据")

@@ -1,14 +1,17 @@
-# OMES stack: postgres / redis / rabbitmq / qdrant (+ admin / ai / sas / web / mock via profile "app")
+# OMES stack: postgres / redis / rabbitmq (+ admin / ai / sas / web / mock via profile "app")
 # .\docker.ps1 | ./docker.sh   →  build | up [infra] | down
 
 name: omes
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # pg16 单版本；PostGIS 已打进镜像。-all 是多套大版本，不要用。
+    image: timescale/timescaledb-ha:pg16.16-ts2.32.2-oss
+    command: ["postgres", "-c", "shared_preload_libraries=timescaledb"]
     container_name: omes-postgres
     restart: unless-stopped
     environment:
+      PGDATA: /var/lib/postgresql/data
       POSTGRES_DB: ${POSTGRES_DB:-omes}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
@@ -79,18 +82,6 @@ services:
     networks:
       - omes-net
 
-  qdrant:
-    image: qdrant/qdrant:v1.20.2
-    container_name: omes-qdrant
-    restart: unless-stopped
-    ports:
-      - "${QDRANT_HTTP_PORT:-6333}:6333"
-      - "${QDRANT_GRPC_PORT:-6334}:6334"
-    volumes:
-      - omes-qdrant-data:/qdrant/storage
-    networks:
-      - omes-net
-
   admin:
     build:
       context: ..
@@ -121,14 +112,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      qdrant:
-        condition: service_started
     environment:
       TZ: Asia/Shanghai
       DB_HOST: postgres:5432
       AI_PORTAL_BASE_URL: http://admin:10010
-      QDRANT_HOST: qdrant
-      QDRANT_PORT: "6333"
     ports:
       - "${AI_PORT:-10012}:10012"
     volumes:
@@ -204,7 +191,7 @@ services:
       JAVA_OPTS: ${MOCK_JAVA_OPTS:--Xms128m -Xmx256m}
       OMES_MOCK_BROKER: ${OMES_MOCK_BROKER:-tcp://host.docker.internal:1883}
       OMES_MOCK_TOPIC: ${OMES_MOCK_TOPIC:-omes/mock/equip}
-      OMES_MOCK_COUNT: ${OMES_MOCK_COUNT:-1000}
+      OMES_MOCK_COUNT: ${OMES_MOCK_COUNT:-40000}
       OMES_MOCK_PERIOD_SECONDS: ${OMES_MOCK_PERIOD_SECONDS:-10}
       OMES_MOCK_USERNAME: ${OMES_MOCK_USERNAME:-}
       OMES_MOCK_PASSWORD: ${OMES_MOCK_PASSWORD:-}
@@ -221,7 +208,6 @@ volumes:
   omes-pg-data:
   omes-redis-data:
   omes-rabbitmq-data:
-  omes-qdrant-data:
   omes-admin-log:
   omes-sas-log:
   omes-ai-data:

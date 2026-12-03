@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import CompactSearchActions from '@/components/admin/CompactSearchActions.vue'
 import AdminPanelTitle from '@/components/admin/AdminPanelTitle.vue'
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ApartmentOutlined,
@@ -32,6 +32,8 @@ import { message, Modal } from 'ant-design-vue'
 
 const SEARCH_DEBOUNCE_MS = 250
 const DEFAULT_EXPAND_DEPTH = 1
+/** 与节点行高一致；a-tree 只有 height > 0 才走虚拟列表 */
+const TREE_ITEM_HEIGHT = 42
 
 const { t } = useI18n()
 
@@ -58,7 +60,9 @@ const scadaOpen = ref(false)
 const configWorkshop = ref<WorkshopNode | null>(null)
 
 const treeBodyRef = ref<HTMLElement | null>(null)
+const treeScrollRef = ref<HTMLElement | null>(null)
 const treeScrollHeight = ref(320)
+const treeListHeight = ref(280)
 let treeResizeObserver: ResizeObserver | null = null
 let resizeRafId = 0
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
@@ -136,7 +140,7 @@ async function loadTree() {
   loading.value = true
   try {
     const data = await fetchWorkshopTree()
-    const list = Array.isArray(data) ? data : []
+    const list = toRaw(Array.isArray(data) ? data : [])
     treeData.value = list
     rebuildIndex(list)
     syncExpandedKeys()
@@ -241,7 +245,19 @@ function updateTreeScrollHeight() {
   if (!body) {
     return
   }
-  treeScrollHeight.value = Math.max(160, body.clientHeight)
+  treeScrollHeight.value = Math.max(160, Math.floor(body.clientHeight))
+  void nextTick(() => {
+    const scroll = treeScrollRef.value
+    if (!scroll) {
+      return
+    }
+    const style = getComputedStyle(scroll)
+    const padding = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom)
+    const height = Math.floor(scroll.clientHeight - padding)
+    if (height > 0) {
+      treeListHeight.value = height
+    }
+  })
 }
 
 function scheduleTreeScrollHeightUpdate() {
@@ -305,7 +321,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="workshop-page">
+  <div class="workshop-page" :style="{ '--tree-item-height': `${TREE_ITEM_HEIGHT}px` }">
     <a-row :gutter="16" class="workshop-layout">
       <a-col :xs="24" :lg="15" class="tree-col">
         <a-card size="small" class="panel-card tree-card">
@@ -369,6 +385,7 @@ onUnmounted(() => {
 
           <div ref="treeBodyRef" class="tree-body">
             <div
+              ref="treeScrollRef"
               class="tree-scroll tree-spin"
               :class="{ 'is-filtering': searchActive }"
               :style="treeScrollStyle"
@@ -376,6 +393,9 @@ onUnmounted(() => {
               <a-tree
                 v-if="displayTreeData.length && treeScrollHeight > 0"
                 :tree-data="displayTreeData"
+                :height="treeListHeight"
+                :item-height="TREE_ITEM_HEIGHT"
+                virtual
                 :selected-keys="selectedKeys"
                 :expanded-keys="expandedKeys"
                 :field-names="{ title: 'name', key: 'selfCode', children: 'children' }"
@@ -642,8 +662,7 @@ onUnmounted(() => {
 
 .tree-scroll {
   box-sizing: border-box;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 6px 4px 6px 6px;
   border: 1px solid var(--omes-color-border-secondary);
   border-radius: var(--omes-radius-lg);
@@ -651,17 +670,12 @@ onUnmounted(() => {
   transition: border-color 0.2s ease;
 }
 
-.tree-scroll::-webkit-scrollbar {
-  width: 6px;
+.tree-scroll :deep(.ant-tree-list-scrollbar-show) {
+  display: block !important;
 }
 
-.tree-scroll::-webkit-scrollbar-thumb {
-  background: rgba(22, 119, 255, 0.35);
-  border-radius: 3px;
-}
-
-.tree-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(22, 119, 255, 0.5);
+.tree-scroll :deep(.ant-tree-list-scrollbar-thumb) {
+  background: rgba(22, 119, 255, 0.35) !important;
 }
 
 .tree-scroll.is-filtering {
@@ -674,15 +688,16 @@ onUnmounted(() => {
   font-size: 13px;
 }
 
-.tree-scroll :deep(.ant-tree-list-holder-inner) {
-  padding-bottom: 4px;
-}
-
-.tree-scroll :deep(.ant-tree-treenode) {
+.tree-scroll :deep(.ant-tree-list .ant-tree-treenode) {
   align-items: center;
-  padding: 2px 0;
+  box-sizing: border-box;
+  height: var(--tree-item-height);
+  min-height: var(--tree-item-height);
+  max-height: var(--tree-item-height);
   width: 100%;
-  margin-bottom: 2px;
+  margin: 0;
+  padding: 2px 0 4px;
+  overflow: hidden;
 }
 
 .tree-scroll :deep(.ant-tree-node-content-wrapper) {

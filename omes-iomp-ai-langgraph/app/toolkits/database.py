@@ -17,9 +17,24 @@ _BANNED = {
     "checkpoint_blobs",
     "checkpoint_writes",
     "checkpoint_migrations",
+    "session",
+    "analysis_context",
+    "dataset",
+    "file_object",
+    "knowledge_doc",
+    "knowledge_chunk",
+    "operator_fact",
+    "ai",
 }
 _SECRET = ("password", "secret", "oauth", "credential", "token")
 _engine = None
+
+
+def app_engine(url: str):
+    if url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://"):]
+        return create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 5})
+    return create_engine(url, pool_pre_ping=True)
 
 
 def default_engine():
@@ -27,10 +42,7 @@ def default_engine():
     if _engine is None:
         from app.config import Settings
 
-        uri = Settings().postgres_uri
-        if uri.startswith("postgresql://"):
-            uri = "postgresql+psycopg://" + uri[len("postgresql://"):]
-        _engine = create_engine(uri, pool_pre_ping=True)
+        _engine = app_engine(Settings().postgres_uri)
     return _engine
 
 

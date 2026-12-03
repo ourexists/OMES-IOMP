@@ -5,14 +5,18 @@
 package com.ourexists.omes.device.viewer;
 
 import com.ourexists.era.framework.core.model.vo.JsonResponseEntity;
+import com.ourexists.era.framework.core.user.UserContext;
 import com.ourexists.omes.device.enums.AlarmLevelEnum;
 import com.ourexists.omes.device.feign.EquipHealthFeign;
 import com.ourexists.omes.device.model.*;
 import com.ourexists.omes.device.pojo.Equip;
+import com.ourexists.omes.device.pojo.Workshop;
 import com.ourexists.omes.device.service.EquipHealthComputeService;
 import com.ourexists.omes.device.service.EquipHealthIndicatorService;
 import com.ourexists.omes.device.service.EquipHealthRuleTemplateService;
 import com.ourexists.omes.device.service.EquipService;
+import com.ourexists.omes.device.service.WorkshopService;
+import org.springframework.util.StringUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -36,6 +40,9 @@ public class EquipHealthViewer implements EquipHealthFeign {
     private EquipHealthRuleTemplateService ruleTemplateService;
     @Autowired
     private EquipService equipService;
+
+    @Autowired
+    private WorkshopService workshopService;
 
     @Override
     @Operation(summary = "计算并保存设备健康指标")
@@ -67,6 +74,37 @@ public class EquipHealthViewer implements EquipHealthFeign {
             @RequestBody EquipHealthIndicatorPageQuery pageQuery) {
         List<EquipHealthIndicatorDto> list = equipHealthIndicatorService.listByStatTime(pageQuery);
         return JsonResponseEntity.success(list);
+    }
+
+    @Override
+    @Operation(summary = "按统计日汇总健康等级")
+    @PostMapping("summarize")
+    public JsonResponseEntity<EquipHealthSummaryDto> summarize(@RequestBody EquipHealthSummaryQuery query) {
+        String tenantId = UserContext.getTenant() == null ? null : UserContext.getTenant().getTenantId();
+        return JsonResponseEntity.success(equipHealthIndicatorService.summarize(
+                query == null ? null : query.getStatTime(),
+                tenantId,
+                workshopCodes(query)));
+    }
+
+    private List<String> workshopCodes(EquipHealthSummaryQuery query) {
+        if (query == null || !StringUtils.hasText(query.getWorkshopCode())) {
+            return null;
+        }
+        if (!Boolean.TRUE.equals(query.getNeedWorkshopCascade())) {
+            return List.of(query.getWorkshopCode());
+        }
+        List<String> codes = new ArrayList<>();
+        codes.add(query.getWorkshopCode());
+        List<Workshop> children = workshopService.queryChildBySelfCode(query.getWorkshopCode());
+        if (children != null) {
+            for (Workshop child : children) {
+                if (child != null && StringUtils.hasText(child.getSelfCode())) {
+                    codes.add(child.getSelfCode());
+                }
+            }
+        }
+        return codes;
     }
 
     @Override

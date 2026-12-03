@@ -6,7 +6,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| [docker-compose.yml](docker-compose.yml) | PostgreSQL、Redis、RabbitMQ、Qdrant，以及 app profile 下的 Admin、AI、SAS、Web、Mock 和两个模型 |
+| [docker-compose.yml](docker-compose.yml) | PostgreSQL、Redis、RabbitMQ，以及 app profile 下的 Admin、AI、SAS、Web、Mock 和两个模型 |
 | [docker.ps1](docker.ps1) / [docker.sh](docker.sh) | Windows / Bash 构建、启动、停止入口 |
 | [pull-models.ps1](pull-models.ps1) / [pull-models.sh](pull-models.sh) | 提前拉取对话模型和向量模型 |
 | [.env.example](.env) | Compose 环境变量模板 |
@@ -67,10 +67,10 @@ IDEA 的 `.run/` 配置已同步新路径，Dockerfile 构建 context 为仓库�
 
 ## 网络与数据
 
-默认端口为 Web 8080、SAS 9400、Admin 10010、AI 10012、Qdrant 6333/6334，具体映射以 Compose 和根目录 `.env` 为准。Mock 不监听端口，向宿主机 EMQX `1883` 发布（`OMES_MOCK_BROKER`，默认 `tcp://host.docker.internal:1883`）。`down` 不带 `--volumes`，保留数据库等命名卷。
+默认端口为 Web 8080、SAS 9400、Admin 10010、AI 10012，具体映射以 Compose 和根目录 `.env` 为准。Mock 不监听端口，向宿主机 EMQX `1883` 发布（`OMES_MOCK_BROKER`，默认 `tcp://host.docker.internal:1883`）。`down` 不带 `--volumes`，保留数据库等命名卷。
 
 Admin、SAS 通过 `host.docker.internal` 访问中间件与互相调用（见各服务 properties 中的 `db_*` / `REDIS_*` / `OMES_ADMIN_URL`），Web Nginx 通过 `host.docker.internal:9400` 访问 SAS。部署主机需支持该地址并开放对应端口；修改 SAS 宿主机映射端口时，同步调整 Nginx upstream。
 
-AI 在同一网络里访问 `postgres:5432`、`admin:10010` 和 `qdrant:6333`。数据库账号仍读挂载的 `config/ai.properties`，Compose 只覆盖主机名 `DB_HOST`。SAS 的 `OMES_AI_URL` 在 Compose 里设为 `http://ai:10012`，容器内不再走 properties 里的 `127.0.0.1`。对话模型和向量模型写在 Compose 的 `models` 里，`up` 时由 Docker Model Runner 拉起，上下文 16384。想提前拉取时用 `pull-models.ps1` 或 `pull-models.sh`。Control 和 Flink 作业仍见各模块文档。
+AI 在同一网络里访问 `postgres:5432` 和 `admin:10010`。知识库向量用这套 PostgreSQL 的 pgvector。数据库账号仍读挂载的 `config/ai.properties`，Compose 只覆盖主机名 `DB_HOST`。SAS 的 `OMES_AI_URL` 在 Compose 里设为 `http://ai:10012`，容器内不再走 properties 里的 `127.0.0.1`。对话模型和向量模型写在 Compose 的 `models` 里，`up` 时由 Docker Model Runner 拉起，上下文 16384。想提前拉取时用 `pull-models.ps1` 或 `pull-models.sh`。Control 和 Flink 作业仍见各模块文档。
 
 在线客服使用单独的 WuKongIM，编排在 [im/docker-compose.yml](im/docker-compose.yml)。在 `docker/im` 里执行 `docker compose up -d`。这边的 `down` 不会删除 WuKongIM 的卷。宿主机只监听 `127.0.0.1:5001`；Web Nginx 用 `/wkim/` 同源反代该地址。

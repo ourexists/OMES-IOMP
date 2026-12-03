@@ -903,6 +903,7 @@ CREATE INDEX "idx_t_equip_tenant_id" ON "public"."t_equip" USING btree ("tenant_
 CREATE INDEX "idx_t_equip_tenant_workshop_id" ON "public"."t_equip" USING btree ("tenant_id", "workshop_code", "id");
 CREATE INDEX "idx_t_equip_tenant_type_id" ON "public"."t_equip" USING btree ("tenant_id", "type", "id");
 CREATE INDEX "idx_t_equip_tenant_self_code" ON "public"."t_equip" USING btree ("tenant_id", "self_code");
+CREATE INDEX "idx_t_equip_health_indicator_tenant_stat" ON "public"."t_equip_health_indicator" USING btree ("tenant_id", "stat_time");
 
 -- ----------------------------
 -- Table structure for t_equip_collect
@@ -2054,6 +2055,8 @@ COMMENT ON TABLE "public"."t_ucenter_role" IS '角色';
 -- ----------------------------
 -- Table structure for t_workshop
 -- ----------------------------
+CREATE EXTENSION IF NOT EXISTS timescaledb;
+CREATE EXTENSION IF NOT EXISTS postgis;
 DROP TABLE IF EXISTS "public"."t_workshop";
 CREATE TABLE "public"."t_workshop" (
   "id" varchar(20) COLLATE "pg_catalog"."default" NOT NULL,
@@ -2070,6 +2073,7 @@ CREATE TABLE "public"."t_workshop" (
   "pcode" varchar(60) COLLATE "pg_catalog"."default",
   "lng" numeric(12,8),
   "lat" numeric(12,8),
+  "geom" geography(Point,4326),
   "address" varchar(255) COLLATE "pg_catalog"."default",
   CONSTRAINT "t_workshop_pkey" PRIMARY KEY ("id")
 )
@@ -2080,8 +2084,27 @@ COMMENT ON COLUMN "public"."t_workshop"."code" IS '级联编号';
 COMMENT ON COLUMN "public"."t_workshop"."pcode" IS '级联父编号';
 COMMENT ON COLUMN "public"."t_workshop"."lng" IS '经度';
 COMMENT ON COLUMN "public"."t_workshop"."lat" IS '纬度';
+COMMENT ON COLUMN "public"."t_workshop"."geom" IS 'PostGIS 点，由经纬度触发器维护';
 COMMENT ON COLUMN "public"."t_workshop"."address" IS '地址';
 COMMENT ON TABLE "public"."t_workshop" IS '场景';
+CREATE INDEX "idx_t_workshop_geom" ON "public"."t_workshop" USING gist ("geom");
+
+CREATE OR REPLACE FUNCTION "public"."t_workshop_sync_geom"() RETURNS trigger AS $$
+BEGIN
+  IF NEW.lng IS NULL OR NEW.lat IS NULL OR (NEW.lng = 0 AND NEW.lat = 0)
+     OR abs(NEW.lng) > 180 OR abs(NEW.lat) > 90 THEN
+    NEW.geom = NULL;
+  ELSE
+    NEW.geom = ST_SetSRID(ST_MakePoint(NEW.lng::float8, NEW.lat::float8), 4326)::geography;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS "trg_t_workshop_geom" ON "public"."t_workshop";
+CREATE TRIGGER "trg_t_workshop_geom"
+  BEFORE INSERT OR UPDATE OF lng, lat ON "public"."t_workshop"
+  FOR EACH ROW EXECUTE FUNCTION "public"."t_workshop_sync_geom"();
 
 -- ----------------------------
 -- Table structure for t_workshop_collect

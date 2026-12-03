@@ -9,8 +9,7 @@ import {
   FullscreenExitOutlined,
   FullscreenOutlined,
 } from '@ant-design/icons-vue'
-import type { WorkshopNode, EquipRecord } from '@/api/device'
-import { fetchEquipGisList } from '@/api/device'
+import { fetchSceneMap, type MapBounds, type SceneMapPoint, type WorkshopNode } from '@/api/device'
 import {
   fetchEquipStateSnapshotTrend,
   fetchScreenHealthSummary,
@@ -26,7 +25,6 @@ import {
 import WorkshopSceneSidePanel from '@/components/WorkshopSceneSidePanel.vue'
 import BaiduEquipScreenMap from '@/components/map/BaiduEquipScreenMap.vue'
 import { hasBaiduMapAk } from '@/config/baidu-map'
-import { mergeEquipRealtimeList } from '@/utils/equip-realtime'
 import { TECH_SCREEN_MAP_COLORS } from '@/utils/equip-screen-map'
 import { message } from 'ant-design-vue'
 import { safeExitFullscreen } from '@/utils/fullscreen'
@@ -152,6 +150,7 @@ const statusChartRef = ref<HTMLElement | null>(null)
 const trendChartRef = ref<HTMLElement | null>(null)
 const currentTrendChartRef = ref<HTMLElement | null>(null)
 const gisMapRef = ref<InstanceType<typeof BaiduEquipScreenMap> | null>(null)
+let mapBounds: MapBounds | null = null
 
 let statusChart: echarts.ECharts | null = null
 let trendChart: echarts.ECharts | null = null
@@ -171,7 +170,7 @@ const mapHeight = ref(400)
 const fitViewKey = ref(0)
 
 const counts = shallowRef<EquipCountResult>({})
-const mapDevices = shallowRef<EquipRecord[]>([])
+const mapDevices = shallowRef<SceneMapPoint[]>([])
 const alarmList = ref<AlarmMessageRecord[]>([])
 const healthSummary = shallowRef<HealthSummary>({
   healthy: 0,
@@ -749,7 +748,15 @@ async function loadAlarms(silent = false) {
   }
 }
 
+function onMapView(bounds: MapBounds) {
+  mapBounds = bounds
+  void loadMap({ silent: mapDevices.value.length > 0 })
+}
+
 async function loadMap(options: { silent?: boolean; fitView?: boolean } = {}) {
+  if (mapBounds == null) {
+    return
+  }
   const silent = options.silent === true
   if (silent && silentMapLoading.value) {
     return
@@ -761,18 +768,11 @@ async function loadMap(options: { silent?: boolean; fitView?: boolean } = {}) {
     silentMapLoading.value = true
   }
   try {
-    const list = await fetchEquipGisList({ workshopCode: workshopCode() })
+    const list = await fetchSceneMap({ workshopCode: workshopCode() }, mapBounds)
     if (requestId !== loadRequestId) {
       return
     }
-    if (silent) {
-      const merged = mergeEquipRealtimeList(mapDevices.value, list)
-      if (merged !== null) {
-        mapDevices.value = merged
-      }
-    } else {
-      mapDevices.value = list
-    }
+    mapDevices.value = list ?? []
     if (options.fitView) {
       fitViewKey.value += 1
     }
@@ -1071,9 +1071,10 @@ onUnmounted(() => {
                 <BaiduEquipScreenMap
                   v-if="mapAkReady"
                   ref="gisMapRef"
-                  :devices="mapDevices"
+                  :points="mapDevices"
                   :fit-view-key="fitViewKey"
                   :height="mapHeight"
+                  @view="onMapView"
                 />
                 <div v-else class="equip-screen-map-ak-hint">
                   {{ t('equipFormPage.mapKeyMissing') }}

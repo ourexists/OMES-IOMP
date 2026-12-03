@@ -18,6 +18,8 @@ export interface SceneStats {
   running: number
   stopped: number
   alarm: number
+  /** 聚合点内的设备台数 */
+  devices?: number
 }
 
 export interface SceneAggDevice {
@@ -162,6 +164,16 @@ export function applyMapPointOffset<T extends { lng: number; lat: number }>(item
   return result
 }
 
+export function finishScenePoints(items: Array<Omit<SceneAggregatePoint, 'id'>>): SceneAggregatePoint[] {
+  const offset = applyMapPointOffset(items)
+  return offset.map((item) => {
+    const lng = item.offsetLng ?? item.lng
+    const lat = item.offsetLat ?? item.lat
+    const id = item.sceneCode || `sc_${lng.toFixed(5)}_${lat.toFixed(5)}`
+    return { ...item, id, isSceneAggregate: true as const }
+  })
+}
+
 export function prepareSceneMapPoints(items: EquipRecord[]): SceneAggregatePoint[] {
   const aggregated = aggregateByScene(items)
   const offset = applyMapPointOffset(aggregated)
@@ -230,6 +242,7 @@ export function scenePointOverlaySnapshot(point: SceneAggregatePoint): string {
     st.running,
     st.stopped,
     st.alarm,
+    st.devices ?? 0,
     lng.toFixed(6),
     lat.toFixed(6),
     mapDotFillColor(point),
@@ -334,6 +347,18 @@ function mapPopupAlarmsHtml(t: TranslateFn, alarmTexts: string[] | undefined): s
 /** 场景聚合点 InfoWindow（对齐 equip_screen_tech createPopupHtml） */
 export function buildSceneInfoWindowHtml(t: TranslateFn, point: SceneAggregatePoint): string {
   const st = point.sceneStats
+  if (point.sceneCode.startsWith('c:')) {
+    const devices = st.devices ?? st.online + st.offline
+    return [
+      `<span class="map-popup-row">${escapeHtml(t('equipScreenPage.mapClusterSummary', { total: st.total }))}</span>`,
+      `<span class="map-popup-row">${escapeHtml(t('equipScreenPage.mapClusterDevices', {
+        total: devices,
+        online: st.online,
+        running: st.running,
+        alarm: st.alarm,
+      }))}</span>`,
+    ].join('')
+  }
   const lines: string[] = [
     `<span class="map-popup-row">${escapeHtml(t('equipScreenPage.mapSceneSummary', { total: st.total, online: st.online, offline: st.offline }))}</span>`,
     '<div class="map-device-list">',
@@ -358,6 +383,12 @@ export function buildSceneInfoWindowHtml(t: TranslateFn, point: SceneAggregatePo
       mapPopupAttrsHtml(t, dev.attrs),
       mapPopupAlarmsHtml(t, dev.alarmTexts),
       '</div>',
+    )
+  }
+
+  if (point.devices.length > 0 && point.devices.length < st.total) {
+    lines.push(
+      `<span class="map-popup-row map-popup-sub">${escapeHtml(t('equipScreenPage.mapScenePreview', { shown: point.devices.length, total: st.total }))}</span>`,
     )
   }
 

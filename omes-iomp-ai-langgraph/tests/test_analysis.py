@@ -33,7 +33,7 @@ def test_device_questions_stay_out_of_analysis():
 
 
 def test_alarm_page_becomes_blocks_and_a_private_workbook(tmp_path):
-    store = SessionStore(tmp_path / "sessions.db")
+    store = SessionStore(Settings().postgres_uri)
     session_id = store.create_session("告警", "u1")
     portal = Portal()
     outcome = run(portal, store, session_id, "u1", "近 30 天告警，画柱状图并出 Excel")
@@ -87,7 +87,7 @@ def test_alarm_page_reports_the_portal_total(tmp_path):
             self.bodies.append(body)
             return {"code": 200, "data": rows, "pagination": {"total": 200}}
 
-    store = SessionStore(tmp_path / "sessions.db")
+    store = SessionStore(Settings().postgres_uri)
     session_id = store.create_session("告警", "u1")
     portal = Counted()
     outcome = run(portal, store, session_id, "u1", "近 7 天告警画成图")
@@ -111,7 +111,7 @@ def test_table_keeps_the_page_and_the_chart_keeps_24(tmp_path):
             self.bodies.append(body)
             return {"code": 200, "data": rows}
 
-    store = SessionStore(tmp_path / "sessions.db")
+    store = SessionStore(Settings().postgres_uri)
     session_id = store.create_session("告警", "u1")
     outcome = run(Wide(), store, session_id, "u1", "近 7 天告警画成图")
     assert len(outcome.blocks[3]["rows"]) == 25
@@ -123,7 +123,7 @@ def test_table_keeps_the_page_and_the_chart_keeps_24(tmp_path):
 
 
 def test_download_route_uses_the_operator(tmp_path):
-    store = SessionStore(tmp_path / "sessions.db")
+    store = SessionStore(Settings().postgres_uri)
     session_id = store.create_session("告警", "u1")
     outcome = run(Portal(), store, session_id, "u1", "统计近30天报警并导出 Excel")
 
@@ -132,7 +132,7 @@ def test_download_route_uses_the_operator(tmp_path):
             from app.context import current_operator
             return open_download(store, file_id, current_operator())
 
-    settings = Settings(internal_key="test-key", vector_provider="memory", session_db=store.path)
+    settings = Settings(internal_key="test-key", vector_provider="memory")
     client = TestClient(create_app(settings, Chat(), object()))
     file_id = outcome.blocks[-1]["fileId"]
     url = f"/inspection/ai/files/{file_id}/download"

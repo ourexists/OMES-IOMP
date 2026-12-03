@@ -7,6 +7,7 @@ package com.ourexists.omes.device.service;
 import com.ourexists.era.framework.orm.mybatisplus.service.IMyBatisPlusService;
 import com.ourexists.omes.device.model.EquipHealthIndicatorDto;
 import com.ourexists.omes.device.model.EquipHealthIndicatorPageQuery;
+import com.ourexists.omes.device.model.EquipHealthSummaryDto;
 import com.ourexists.omes.device.pojo.EquipHealthIndicator;
 
 import java.util.Date;
@@ -41,4 +42,9 @@ public interface EquipHealthIndicatorService extends IMyBatisPlusService<EquipHe
      * 批量保存或更新健康指标（同一设备同一 statTime 则更新），用于定时评分后一次性落库
      */
     void saveBatch(List<EquipHealthIndicatorDto> list);
+
+    /**
+     * 按统计日汇总健康等级。workshopCodes 为 null 表示不按场景收窄。
+     */
+    EquipHealthSummaryDto summarize(Date statTime, String tenantId, List<String> workshopCodes);
 }

@@ -76,7 +76,6 @@ def test_agent_answer_carries_the_chart_file(tmp_path):
         vector_provider="memory",
         base_url="http://127.0.0.1:9/v1",
         internal_key="",
-        session_db=tmp_path / "sessions.db",
     )
     orchestrator = Orchestrator(
         object(),

@@ -13,7 +13,8 @@ from app.agents.speech import peel_context_summary
 from app.chat.service import FILE_TEXT_LIMIT
 from app.context import current_operator
 from app.errors import BusinessError
-from app.knowledge import MAX_BYTES, read_file
+from app.knowledge import MAX_BYTES
+from app.toolkits import read_attachment
 
 PREFIX = "/inspection/ai/copilotkit"
 DEFAULT_AGENT = "default"
@@ -128,7 +129,7 @@ def register_copilot(app, chat, stream, bound) -> None:
     @app.post(PREFIX + "/threads/clear", tags=["CopilotKit"], summary="清空本地线程缓存")
     def clear_threads(request: Request):
         with bound(request):
-            # shortcut: 会话在 sqlite 里，这个接口只满足 CopilotKit 的 204，不删历史
+            # shortcut: 会话在 postgres 里，这个接口只满足 CopilotKit 的 204，不删历史
             return Response(status_code=204)
 
 
@@ -215,6 +216,13 @@ def _run(chat, agent_id: str, body: dict):
             if kind == "status" and payload in ("thinking", "tool") and not thought_open and not text_open:
                 thought_open = True
                 yield _event({"type": "REASONING_MESSAGE_START", "messageId": thought_id, "role": "reasoning"})
+            elif kind == "memory":
+                memory_id = str(uuid.uuid4())
+                text = str(payload or "")
+                if text:
+                    yield _event({"type": "REASONING_MESSAGE_START", "messageId": memory_id, "role": "reasoning"})
+                    yield _event({"type": "REASONING_MESSAGE_CONTENT", "messageId": memory_id, "delta": text})
+                    yield _event({"type": "REASONING_MESSAGE_END", "messageId": memory_id})
             elif kind == "thought":
                 sent_thought, delta = _grow(sent_thought, str(payload or ""))
                 if not delta:
@@ -286,6 +294,8 @@ def _visible(chat, thread_id: str) -> list[dict]:
         elif role == "assistant-final":
             mapped = "assistant"
         elif role == "assistant-thought":
+            mapped = "reasoning"
+        elif role == "memory":
             mapped = "reasoning"
         else:
             continue
@@ -372,7 +382,7 @@ def _document_text(part: dict) -> str:
     if "." not in leaf and mime in _MIME_EXT:
         name = f"{name}.{_MIME_EXT[mime]}"
     try:
-        text = read_file(name, data)
+        text = read_attachment(name, data)
     except BusinessError as ex:
         message = "文件里没有可读文字" if str(ex) == "文件里没有可入库的文字" else str(ex)
         raise BusinessError(message) from ex

@@ -366,13 +366,18 @@ def _knowledge_tools(knowledge: KnowledgeBase) -> list:
 
 def to_history(rows: list[dict]) -> list:
     messages = []
+    memory = ""
     for row in rows:
         content = (row.get("content") or "").strip()
         role = (row.get("role") or "").strip().lower()
         if not content:
             continue
-        if role == "user":
+        if role == "memory":
+            memory = content
+        elif role == "user":
             messages.append(HumanMessage(content=content))
         elif role == "assistant-final":
             messages.append(AIMessage(content=content))
+    if memory:
+        messages.insert(0, SystemMessage(content=memory, additional_kwargs={"role": "memory"}))
     return messages

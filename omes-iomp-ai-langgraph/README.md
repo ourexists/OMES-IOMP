@@ -9,7 +9,7 @@
 | 目录 | 职责 |
 | --- | --- |
 | `app/main.py` | HTTP 入口。对话、文件下载、知识库和 CopilotKit |
-| `app/chat` | 一轮对话、会话记录和 CopilotKit |
+| `app/chat` | 一轮对话、会话记录、长期事实和 CopilotKit |
 | `app/agents` | 8 个领域代理、路由和主图 |
 | `app/analysis` | 告警统计、图表和导出 |
 | `app/knowledge` | 知识库入库、检索和文件解析 |
@@ -104,17 +104,95 @@ flowchart TD
 | `analyze` | Pandas 分组计数，并用四分位距标出异常点。告警分析直接调，ToolNode 里也有 |
 | `chart` | `generate_echarts` 调用 `app/chart.py` 生成 option。`chart_file` 也调这个函数。PNG 由 ToolNode 上的 `generate_matplotlib` 写入指定路径 |
 | `document` | Excel、PDF、Word、PPT 都在 ToolNode 上。告警分析提交调用，文件写入会话目录的 `files`，并记入 `file_object` |
-| `reader` | 按路径读 xlsx、pdf、docx。解析仍用知识库原来的函数。上传入库走 `read_file` |
+| `reader` | 对话附件经 ToolNode 的 `read_text`、`read_excel`、`read_pdf`、`read_word` 解读。解析函数仍在知识库。知识库入库走 `read_file` |
 
-多轮带入模型的历史是最近 6 条，每条 1500 字。消息接近 4000 token 时，更早的一段由 `SummarizationMiddleware` 压成摘要，最近 4 条保持原文。请求带 `num_ctx: 16384`。思考内容不回灌到下一轮。流式事件名是 `session`、`status`、`thought`、`answer`、`final`、`done`，失败时是 `error`。路由时的思考走 `thought`，不单独推执行器 id。
+多轮怎么记、怎么带回，见下一节。请求带 `num_ctx: 16384`。流式事件名是 `session`、`status`、`thought`、`answer`、`final`、`done`，失败时是 `error`。路由时的思考走 `thought`，不单独推执行器 id。
+
+## 记忆
+
+短期只活在这一次请求里。长期原文在 checkpoint。长期提纯是另一条写入：从本轮问题和回答里筛出稳定事实，再按权重带回。知识库不在这张图里。
+
+```mermaid
+flowchart TD
+    ask[本轮问题] --> readCk[读取 checkpoint 原文]
+    readCk --> shortMem[短期窗口：最近 6 条，每条截断]
+    shortMem --> which{告警分析}
+    which -->|是| alarm[告警分析]
+    which -->|否| bring[拼入提纯结果，最多 3 条]
+    bring --> react[主图 ReAct]
+    react --> squeeze[短期摘要：接近 4000 token，保留最近 4 条]
+    squeeze --> saveMain[原文写入 checkpoint]
+    alarm --> saveAlarm[原文写入 checkpoint]
+    saveMain --> ck[(checkpoints)]
+    saveAlarm --> ck
+    ck --> readCk
+
+    saveMain --> raw[提纯输入：本轮问题 + 回答]
+    raw --> sieve{筛}
+    sieve -->|留下| kept[偏好、职责、设备或车间归属，最多 3 条]
+    sieve -->|丢弃| gone[查询步骤、当次数字、告警条数、文件内容]
+    kept --> shape[结构化一行：种类、正文不超过 80 字、重要度、向量]
+    shape --> dedup[同一操作人、相同正文只留一行]
+    dedup --> facts[(ai.operator_fact)]
+    facts --> score["加权带回：余弦 × 重要度 × 衰减"]
+    score --> bring
+```
+
+窗口从 checkpoint 取该会话的消息，只留最近 6 条。普通消息截到 1500 字，带文件标记的保留一段摘录。思考不进入下一轮。主图里的摘要不写回 checkpoint。
+
+### 长期记忆的一轮交互
+
+长期记忆记的是这个操作人以后还用得上的事实，存在 `ai.operator_fact`。会话原文仍在 checkpoint，界面回放读那里。筛事实的不是嵌入模型，也不是 LangGraph。`ChatService` 先让对话模型回答，回答落库后再用同一次对话模型按提示词提纯。嵌入模型（默认 `granite-embedding:278m`）只把一段文字变成向量。代码在 `app/chat/service.py` 和 `app/chat/facts.py`。
+
+普通对话和流式走同一条。CopilotKit 也进 `iterate`。告警分析不带回、不提纯。指定了执行器 id 时仍带回；这句话若同时被判成告警分析，回答后不提纯。召回和提纯只用用户打出来的那句，附件正文只进主图和 checkpoint。
+
+```mermaid
+sequenceDiagram
+    participant S as ChatService
+    participant K as checkpoint
+    participant E as 嵌入模型
+    participant F as ai.operator_fact
+    participant C as 对话模型
+
+    S->>K: 读取该会话原文
+    Note over S: 留下最近 6 条，本轮原始问题接在后面
+    S->>E: 嵌入本轮问题
+    E-->>S: 问题向量
+    S->>F: 取出该操作人尚未遗忘的事实
+    Note over S: 打分后取最多 3 条，作为会话第一条系统消息
+    S->>C: 主图 ReAct
+    C-->>S: 最终回答
+    S->>K: 写入原始问题、思考、最终回答，并更新这一条记忆
+    S->>C: 提纯提示词 + 本轮问题 + 最终回答
+    C-->>S: JSON 事实，或空数组
+    S->>E: 嵌入每条留下的正文
+    E-->>S: 正文向量
+    S->>F: 插入新行，相同正文保持原行
+```
+
+带回在送进主图之前。嵌入模型把本轮问题变成向量。嵌不出来，这一轮就不换事实；会话里若已有上一条记忆，窗口仍带着它。取出当前操作人 `forgotten_at` 为空的全部事实，在进程里打分，不用向量索引。余弦低于 0.25 的去掉。分数是余弦 × 重要度 × 衰减。衰减按 `created_at`，半衰期 30 天（`AI_FACT_HALF_LIFE_DAYS`），到期权重剩一半。`pinned` 为真的行权重保持 1。`last_used_at` 只记下实际拼进去的行，不参与衰减。取得分最高的 3 条，写成会话开头的一条系统消息，开头是「长期记忆（供参考，不要原样复述）」。6 条窗口裁掉旧对话时，这条系统消息留着。用户原话仍单独入库。这条记忆同时记在 checkpoint 里，角色是 `memory`，界面放在思考区。下一轮组历史时把它放回第一条。同一会话只保留最新一条。
+
+主图回答结束后，先把原始问题、思考和最终回答写入 checkpoint，再提纯。流式的 `final` 也在提纯之后才发出，用户会多等一次对话模型。提纯失败、返回空数组或嵌不出向量，已生成的回答不变。
+
+提纯的输入是本轮问题和最终回答，各截到 1500 字。思考和当轮摘要不参与。提示词是：
+
+```text
+从这一轮抽出可跨会话使用的事实，最多 3 条。
+只保留稳定偏好、职责、设备或车间归属。不要保留查询步骤、当次统计数字、告警条数和文件内容。
+没有就输出 []。只输出 JSON 数组，元素为 {"text":"不超过80字","kind":"fact或preference","importance":0到1的小数}。
+```
+
+留下什么由对话模型按这三句决定。代码只检查它返回的 JSON：正文短于 2 字丢掉，长于 80 字截断；种类不是 `fact` 或 `preference` 就记成 `fact`；重要度夹到 0 到 1；最多 3 条。置信度固定写成 0.7，打分不用它。来源会话记在 `session_id`，没有外键。然后嵌入模型把正文写成 `double precision[]`，这一条嵌不出来就不入库。同一操作人、尚未遗忘、正文哈希相同的行已经在表里，就保持原行，不改 `created_at`。
+
+删会话删的是这条 checkpoint。事实留下，来源 `session_id` 可以悬空。没有定时清理。`forgotten_at` 和 `pinned` 列在表上，当前没有接口去写它们。只读 SQL 不能查 schema `ai` 和表 `operator_fact`。操作人隔离靠带回时的 `operator_id` 条件。
 
 管理端聊天窗走 CopilotKit。浏览器访问 `/inspection/ai/copilotkit`，仍由网关转到本服务。`default` 仍走上面的分流；其余执行器 id 跳过 route，直接进入对应节点。会话 id 与原来的 `sessionId` 是同一条记录。
 
 ## 状态与配置
 
-会话标题和操作人写在本目录 `data/sessions.db`。对话内容用 LangGraph 的 `PostgresSaver`，一个会话一条线程。连接读仓库 `config/ai.properties` 里的 `db_host`、`db_schema`、`db_username`、`db_password`，和其它模块同一个库。
+会话标题、操作人、分析条件、对话原文、提纯事实和知识库文档列表写在 PostgreSQL，和对话线程同一个库。原文在 `checkpoints` 一组表，事实在 `ai.operator_fact`。连接读仓库 `config/ai.properties` 里的 `db_host`、`db_schema`、`db_username`、`db_password`。导出的 Excel 等文件仍在本目录 `data/files`。
 
-知识库向量默认在 Qdrant 集合 `omes_inspection_kb_langgraph`，读写用 LangChain 的 `QdrantVectorStore`。文档列表在同一份 `data/sessions.db` 的 `knowledge_doc`，重启后还在。更早直接写入的向量是扁平 payload，需要重新入库才能被检索到。
+知识库向量写在同一库的 `knowledge_chunk`，用 pgvector 做余弦检索。文档列表在 `knowledge_doc`，重启后还在。换了向量模型、维度对不上时，删掉 `knowledge_chunk` 再重新入库。
 
 | 变量 | 用途 | 未设置时 |
 | --- | --- | --- |
@@ -125,11 +203,12 @@ flowchart TD
 | `AI_PORTAL_BASE_URL` | 门户（Admin） | `http://127.0.0.1:10010` |
 | `PORTAL_APIS_TSV` | 门户接口目录 | 本目录 `portal-apis.tsv` |
 | `OMES_INTERNAL_SERVICE_KEY` | 与 SAS、Admin 一致的内部密钥 | 与网关默认值相同 |
-| `QDRANT_HOST`、`QDRANT_PORT`、`QDRANT_COLLECTION` | 向量库 | `localhost:6333`，集合见上 |
+| `AGENT_VECTOR_PROVIDER` | 知识库向量 | `postgres`；设为 `memory` 时只留在进程内存 |
+| `AI_FACT_HALF_LIFE_DAYS` | 事实半衰期（天） | `30` |
 
 ## Docker
 
-镜像是 [docker/ai/Dockerfile](../docker/ai/Dockerfile)。`.\docker\docker.ps1 up` 会带上本服务、Qdrant，以及 Compose 里的对话模型和向量模型。容器内数据库主机是 `postgres:5432`，门户是 `http://admin:10010`，向量库是 `qdrant:6333`。账号口令仍读仓库 `config/ai.properties`。SAS 在 Compose 里把 `OMES_AI_URL` 设为 `http://ai:10012`。单独构建和模型名称见 [docker 部署模块](../docker/README.md)。
+镜像是 [docker/ai/Dockerfile](../docker/ai/Dockerfile)。`.\docker\docker.ps1 up` 会带上本服务，以及 Compose 里的对话模型和向量模型。容器内数据库主机是 `postgres:5432`，门户是 `http://admin:10010`。账号口令仍读仓库 `config/ai.properties`。SAS 在 Compose 里把 `OMES_AI_URL` 设为 `http://ai:10012`。单独构建和模型名称见 [docker 部署模块](../docker/README.md)。
 
 ## 启动
 

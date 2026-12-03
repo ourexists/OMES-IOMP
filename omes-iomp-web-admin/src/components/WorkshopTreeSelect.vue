@@ -33,7 +33,7 @@ const { t } = useI18n()
 const open = ref(false)
 const treeMounted = ref(false)
 const treeLoading = ref(false)
-const treeData = ref<WorkshopNode[]>([])
+const treeData = shallowRef<WorkshopNode[]>([])
 const nodeByCode = shallowRef(new Map<string, WorkshopNode>())
 
 const breadcrumbNodes = computed(() =>

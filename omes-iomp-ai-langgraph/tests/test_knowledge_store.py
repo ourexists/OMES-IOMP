@@ -1,5 +1,6 @@
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
+from sqlalchemy import text
 
 from app.config import Settings
 from app.knowledge import KnowledgeBase
@@ -20,8 +21,6 @@ def _base(provider: str, tmp_path) -> KnowledgeBase:
         internal_key="",
         vector_provider=provider,
         base_url="http://127.0.0.1:9/v1",
-        qdrant_collection="kb-test",
-        session_db=tmp_path / "sessions.db",
     ))
     base._embedder = AxisEmbeddings()
     return base
@@ -29,11 +28,15 @@ def _base(provider: str, tmp_path) -> KnowledgeBase:
 
 def test_memory_store_returns_the_closer_chunk(tmp_path):
     base = _base("memory", tmp_path)
-    base.add_document("手册", "guide", "manual", ["先断电", "再加油"])
-    hits = base.search_hits("怎么断电", 1)
-    assert hits[0]["text"] == "先断电"
-    assert hits[0]["title"] == "手册"
-    assert hits[0]["score"] > 0.9
+    view = base.add_document("手册", "guide", "manual", ["先断电", "再加油"])
+    try:
+        hits = base.search_hits("怎么断电", 1)
+        assert hits[0]["text"] == "先断电"
+        assert hits[0]["title"] == "手册"
+        assert hits[0]["score"] > 0.9
+    finally:
+        if view is not None:
+            base.delete_document(view["id"])
 
 
 def test_catalog_keeps_manual_and_inspection_cases(tmp_path):
@@ -41,7 +44,6 @@ def test_catalog_keeps_manual_and_inspection_cases(tmp_path):
         internal_key="",
         vector_provider="memory",
         base_url="http://127.0.0.1:9/v1",
-        session_db=tmp_path / "sessions.db",
     )
     base = KnowledgeBase(settings)
     base._embedder = AxisEmbeddings()
@@ -55,7 +57,7 @@ def test_catalog_keeps_manual_and_inspection_cases(tmp_path):
     assert "旧巡检" in titles
     kept = next(item for item in restored.list_documents() if item["title"] == "手册")
     assert restored.delete_document(kept["id"])
-    assert all(hit["text"] != "先断电" for hit in restored.search_hits("怎么断电", 5))
+    assert all(hit.get("docId") != kept["id"] for hit in restored.search_hits("怎么断电", 5))
     again = KnowledgeBase(settings)
     titles = [item["title"] for item in again.list_documents()]
     assert "手册" not in titles
@@ -63,7 +65,7 @@ def test_catalog_keeps_manual_and_inspection_cases(tmp_path):
 
 
 def test_delete_opens_the_vector_store_and_drops_by_doc_id(tmp_path):
-    base = _base("qdrant", tmp_path)
+    base = _base("postgres", tmp_path)
     doc_id = "doc-1"
     doc = {
         "id": doc_id,
@@ -89,24 +91,18 @@ def test_delete_opens_the_vector_store_and_drops_by_doc_id(tmp_path):
     }]
     opened = {"n": 0}
 
-    class Client:
-        def delete(self, collection_name, points_selector):
-            still_there = base._db.execute(
-                "SELECT doc_id FROM knowledge_doc WHERE doc_id = ?",
-                (doc_id,),
-            ).fetchone()
-            assert still_there is not None
-            condition = points_selector.must[0]
-            assert condition.key == "metadata.docId"
-            assert condition.match.value == doc_id
-            points[:] = [row for row in points if row["metadata"].get("docId") != doc_id]
-
     class Store:
-        def __init__(self):
-            self.client = Client()
-            self.collection_name = "kb-test"
+        def delete_doc(self, dropped_id):
+            with base._engine.connect() as conn:
+                still_there = conn.execute(
+                    text("SELECT doc_id FROM knowledge_doc WHERE doc_id = :doc_id"),
+                    {"doc_id": doc_id},
+                ).first()
+            assert still_there is not None
+            assert dropped_id == doc_id
+            points[:] = [row for row in points if row["metadata"].get("docId") != dropped_id]
 
-        def delete(self, ids=None, **kwargs):
+        def delete(self, ids=None):
             return None
 
         def similarity_search_with_score(self, question, k):
@@ -125,4 +121,24 @@ def test_delete_opens_the_vector_store_and_drops_by_doc_id(tmp_path):
     assert base.delete_document(doc_id)
     assert opened["n"] == 1
     assert points == []
-    assert all(hit["text"] != "先断电" for hit in base.search_hits("怎么断电", 5))
+    assert all(hit.get("docId") != doc_id for hit in base.search_hits("怎么断电", 5))
+
+
+def test_postgres_store_returns_the_closer_chunk(tmp_path):
+    base = _base("postgres", tmp_path)
+    view = None
+    try:
+        view = base.add_document("断电手册", "guide", "manual", ["先断电", "再加油"])
+        hits = base.search_hits("怎么断电", 1)
+        assert hits[0]["text"] == "先断电"
+        assert hits[0]["title"] == "断电手册"
+        assert hits[0]["score"] > 0.9
+        restored = KnowledgeBase(base.settings)
+        restored._embedder = AxisEmbeddings()
+        again = restored.search_hits("怎么断电", 1)
+        assert again[0]["text"] == "先断电"
+        assert base.delete_document(view["id"])
+        assert all(hit.get("docId") != view["id"] for hit in base.search_hits("怎么断电", 5))
+    finally:
+        if view is not None:
+            base.delete_document(view["id"])

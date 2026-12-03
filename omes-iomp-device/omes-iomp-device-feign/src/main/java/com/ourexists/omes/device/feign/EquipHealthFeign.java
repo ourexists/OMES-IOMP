@@ -41,6 +41,9 @@ public interface EquipHealthFeign {
     JsonResponseEntity<List<EquipHealthIndicatorDto>> listByStatTime(
             @RequestBody EquipHealthIndicatorPageQuery pageQuery);
 
+    @PostMapping("summarize")
+    JsonResponseEntity<EquipHealthSummaryDto> summarize(@RequestBody EquipHealthSummaryQuery query);
+
     /**
      * 查询所有健康规则模板
      */

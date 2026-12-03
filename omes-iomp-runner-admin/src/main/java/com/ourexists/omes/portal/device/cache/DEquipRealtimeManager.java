@@ -295,7 +295,8 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
                             EquipRealtimeRedisKeys.stopUi(tid),
                             EquipRealtimeRedisKeys.alarmUi(tid),
                             EquipRealtimeRedisKeys.workshopPattern(tid),
-                            EquipRealtimeRedisKeys.typePattern(tid));
+                            EquipRealtimeRedisKeys.typePattern(tid),
+                            EquipRealtimeRedisKeys.workshopExactPattern(tid));
                 } catch (Exception ex) {
                     log.error("reload: atomic clear tenant redis failed tid={}; stale equip/index may remain", tid, ex);
                 }
@@ -465,6 +466,12 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
             }
         }
         addKeys.addAll(newWorkshops);
+        if (StringUtils.hasText(oldWorkshop) && !oldWorkshop.equals(newWorkshop)) {
+            removeKeys.add(EquipRealtimeRedisKeys.workshopExact(tenantId, oldWorkshop));
+        }
+        if (StringUtils.hasText(newWorkshop)) {
+            addKeys.add(EquipRealtimeRedisKeys.workshopExact(tenantId, newWorkshop));
+        }
         if (!Objects.equals(oldType, newType) && StringUtils.hasText(oldType)) {
             removeKeys.add(EquipRealtimeRedisKeys.type(tenantId, oldType));
         }

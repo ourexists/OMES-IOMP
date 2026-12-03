@@ -73,8 +73,8 @@ const contentPreview = computed(() => {
 })
 
 const providerText = computed(() => {
-  if (provider.value.startsWith('qdrant')) {
-    return t('aiPage.providerQdrant')
+  if (provider.value.startsWith('postgres')) {
+    return t('aiPage.providerPostgres')
   }
   if (provider.value.startsWith('in-memory')) {
     return t('aiPage.providerMemory')

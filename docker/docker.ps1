@@ -85,7 +85,7 @@ switch ($Command) {
             Invoke-Compose --profile app up -d
         }
         Invoke-Compose ps
-        Write-Host "Web :8080 | SAS :9400 | Admin :10010 | AI :10012 | Mock → host EMQX :1883 | Qdrant :6333 | RabbitMQ mgmt :15672"
+        Write-Host "Web :8080 | SAS :9400 | Admin :10010 | AI :10012 | Mock → host EMQX :1883 | RabbitMQ mgmt :15672"
         Write-Host "Models come up with the app profile. Pull ahead: .\docker\pull-models.ps1"
     }
     "down" {

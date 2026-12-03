@@ -5,11 +5,13 @@
 package com.ourexists.omes.device.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ourexists.era.framework.orm.mybatisplus.service.AbstractMyBatisPlusService;
 import com.ourexists.omes.device.mapper.EquipMapper;
 import com.ourexists.omes.device.model.EquipPageQuery;
 import com.ourexists.omes.device.model.EquipRealtimeScopeQuery;
+import com.ourexists.omes.device.model.WorkshopEquipCount;
 import com.ourexists.omes.device.pojo.Equip;
 import com.ourexists.omes.device.pojo.GwBinding;
 import com.ourexists.omes.device.pojo.Workshop;
@@ -23,6 +25,7 @@ import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
@@ -35,22 +38,7 @@ public class EquipServiceImpl extends AbstractMyBatisPlusService<EquipMapper, Eq
 
     @Override
     public Page<Equip> selectByPage(EquipPageQuery dto) {
-        if (dto.getNeedWorkshopCascade() && StringUtils.hasText(dto.getWorkshopCode())) {
-            List<String> workShopCodes = new ArrayList<>();
-            workShopCodes.add(dto.getWorkshopCode());
-            List<Workshop> children = workshopService.queryChildBySelfCode(dto.getWorkshopCode());
-            workShopCodes.addAll(children.stream().map(Workshop::getSelfCode).toList());
-            dto.setWorkshopCode(null);
-            if (!CollectionUtils.isEmpty(dto.getWorkshopCodes())) {
-                List<String> ty = dto.getWorkshopCodes();
-                List<String> intersection = ty.stream()
-                        .filter(workShopCodes::contains)
-                        .collect(Collectors.toList());
-                dto.setWorkshopCodes(intersection);
-            } else {
-                dto.setWorkshopCodes(workShopCodes);
-            }
-        }
+        applyWorkshopCascade(dto);
         LambdaQueryWrapper<Equip> qw = new LambdaQueryWrapper<Equip>()
                 .eq(StringUtils.hasText(dto.getWorkshopCode()), Equip::getWorkshopCode, dto.getWorkshopCode())
                 .eq(StringUtils.hasText(dto.getSelfCode()), Equip::getSelfCode, dto.getSelfCode())
@@ -146,6 +134,85 @@ public class EquipServiceImpl extends AbstractMyBatisPlusService<EquipMapper, Eq
         wrapper.lt(StringUtils.hasText(idCursor), Equip::getId, idCursor);
         wrapper.last("limit " + limit);
         return list(wrapper);
+    }
+
+    @Override
+    public List<WorkshopEquipCount> listWorkshopCounts(EquipPageQuery dto) {
+        if (dto == null) {
+            return new ArrayList<>();
+        }
+        applyWorkshopCascade(dto);
+        if (dto.getWorkshopCodes() != null && dto.getWorkshopCodes().isEmpty()) {
+            return new ArrayList<>();
+        }
+        QueryWrapper<Equip> qw = new QueryWrapper<>();
+        qw.select("workshop_code", "count(*) as cnt");
+        qw.eq(StringUtils.hasText(dto.getWorkshopCode()), "workshop_code", dto.getWorkshopCode());
+        qw.eq(StringUtils.hasText(dto.getSelfCode()), "self_code", dto.getSelfCode());
+        qw.eq(StringUtils.hasText(dto.getType()), "type", dto.getType());
+        qw.in(!CollectionUtils.isEmpty(dto.getWorkshopCodes()), "workshop_code", dto.getWorkshopCodes());
+        qw.like(StringUtils.hasText(dto.getName()), "name", dto.getName());
+        qw.isNotNull("workshop_code");
+        qw.groupBy("workshop_code");
+        List<Map<String, Object>> rows = listMaps(qw);
+        List<WorkshopEquipCount> counts = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            if (row == null) {
+                continue;
+            }
+            Object code = firstPresent(row, "workshop_code", "workshopCode", "WORKSHOP_CODE");
+            if (code == null || !StringUtils.hasText(String.valueOf(code))) {
+                continue;
+            }
+            WorkshopEquipCount item = new WorkshopEquipCount();
+            item.setWorkshopCode(String.valueOf(code));
+            item.setTotal(longValue(firstPresent(row, "cnt", "CNT")));
+            counts.add(item);
+        }
+        return counts;
+    }
+
+    private void applyWorkshopCascade(EquipPageQuery dto) {
+        if (dto.getNeedWorkshopCascade() == null || !dto.getNeedWorkshopCascade() || !StringUtils.hasText(dto.getWorkshopCode())) {
+            return;
+        }
+        List<String> workShopCodes = new ArrayList<>();
+        workShopCodes.add(dto.getWorkshopCode());
+        List<Workshop> children = workshopService.queryChildBySelfCode(dto.getWorkshopCode());
+        workShopCodes.addAll(children.stream().map(Workshop::getSelfCode).toList());
+        dto.setWorkshopCode(null);
+        if (!CollectionUtils.isEmpty(dto.getWorkshopCodes())) {
+            List<String> ty = dto.getWorkshopCodes();
+            List<String> intersection = ty.stream()
+                    .filter(workShopCodes::contains)
+                    .collect(Collectors.toList());
+            dto.setWorkshopCodes(intersection);
+        } else {
+            dto.setWorkshopCodes(workShopCodes);
+        }
+    }
+
+    private static Object firstPresent(Map<String, Object> row, String... keys) {
+        for (String key : keys) {
+            if (row.containsKey(key) && row.get(key) != null) {
+                return row.get(key);
+            }
+        }
+        return null;
+    }
+
+    private static long longValue(Object value) {
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        if (value == null) {
+            return 0;
+        }
+        try {
+            return Long.parseLong(String.valueOf(value));
+        } catch (NumberFormatException ex) {
+            return 0;
+        }
     }
 
     private boolean scopeMiss(EquipRealtimeScopeQuery query) {

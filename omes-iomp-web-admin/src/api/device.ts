@@ -1,5 +1,4 @@
 import { get, post, postPage } from '@/api/request'
-import { filterEquipWithCoords } from '@/utils/equip-gis'
 import type { IdsPayload } from '@/types/api'
 import type { EquipGwBinding } from '@/types/equip-config'
 
@@ -77,6 +76,30 @@ export interface EquipRealtimeQuery {
   state?: EquipRealtimeState
   page?: number
   pageSize?: number
+  needWorkshopCascade?: boolean
+}
+
+export interface SceneMapPoint {
+  sceneCode: string
+  sceneName: string
+  lng: number
+  lat: number
+  total: number
+  online: number
+  offline: number
+  running: number
+  stopped: number
+  alarm: number
+  /** 聚合点内的设备台数。单个场景不返回，设备数看 total。 */
+  devices?: number
+  clustered?: boolean
+}
+
+export interface MapBounds {
+  minLng: number
+  minLat: number
+  maxLng: number
+  maxLat: number
 }
 
 export interface EquipRealtimeListResult {
@@ -125,7 +148,7 @@ export async function fetchEquipRealtimeList(query: EquipRealtimeQuery = {}): Pr
   const result = await postPage<EquipRecord>('/equip/selectRealtimePage', {
     page: query.page ?? 1,
     pageSize: query.pageSize ?? 20,
-    needWorkshopCascade: true,
+    needWorkshopCascade: query.needWorkshopCascade !== false,
     workshopCode: query.workshopCode,
     name: query.name,
     selfCode: query.selfCode,
@@ -150,17 +173,19 @@ export function fetchEquipRealtimeCount(query: EquipRealtimeQuery = {}) {
   })
 }
 
-/** GIS 地图：拉取全部匹配设备（非分页），仅返回所属末级场景已标注经纬度的记录 */
-export async function fetchEquipGisList(query: EquipRealtimeQuery = {}) {
-  const result = await postPage<EquipRecord>('/equip/selectByPage', {
-    requirePage: false,
-    needRealtime: true,
-    needWorkshopCascade: true,
-    queryWorkshop: true,
-    queryAttrs: true,
-    ...query,
+/** 地图点：一个有经纬度的场景一条，不返回设备明细。 */
+export function fetchSceneMap(query: EquipRealtimeQuery = {}, bounds?: MapBounds | null) {
+  return post<SceneMapPoint[]>('/equip/selectSceneMap', {
+    needWorkshopCascade: query.needWorkshopCascade !== false,
+    workshopCode: query.workshopCode ?? null,
+    name: query.name,
+    selfCode: query.selfCode,
+    type: query.type,
+    minLng: bounds?.minLng,
+    minLat: bounds?.minLat,
+    maxLng: bounds?.maxLng,
+    maxLat: bounds?.maxLat,
   })
-  return filterEquipWithCoords(result?.records ?? [])
 }
 
 export function fetchEquipById(id: string) {

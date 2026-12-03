@@ -1,20 +1,20 @@
 import io
 import json
 import re
-import sqlite3
 import threading
 import time
 import uuid
 import zipfile
-from pathlib import Path
 from xml.sax.saxutils import unescape
 
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage
 from langchain_core.vectorstores import InMemoryVectorStore
+from sqlalchemy import text
 
 from app.config import Settings, ollama_host
 from app.errors import BusinessError
+from app.toolkits.database import app_engine
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_XML_BYTES = 2 * 1024 * 1024
@@ -58,7 +58,7 @@ def read_file(filename: str | None, data: bytes) -> str:
 
 
 class KnowledgeBase:
-    """Document list is the knowledge_doc table in the session sqlite."""
+    """Document list is the knowledge_doc table in PostgreSQL."""
 
     def __init__(self, settings: Settings, chat_model=None):
         self.settings = settings
@@ -68,12 +68,13 @@ class KnowledgeBase:
         self._plain: dict[str, Document] = {}
         self._indexed: set[str] = set()
         self._store = None
-        self._db = _open_catalog(settings.session_db)
+        self._engine = app_engine(settings.postgres_uri)
+        _open_catalog(self._engine)
         self._load_catalog()
 
     def provider_summary(self) -> str:
-        if self.settings.vector_provider == "qdrant":
-            return "qdrant (langgraph + openai-embedding)"
+        if _persistent(self.settings):
+            return "postgres (pgvector)"
         return "in-memory (langgraph-embedding)"
 
     def list_documents(self) -> list[dict]:
@@ -148,7 +149,7 @@ class KnowledgeBase:
             return []
         limit = max(1, top_k)
         self._cover_plain()
-        if self._covered() or self.settings.vector_provider == "qdrant":
+        if self._covered() or _persistent(self.settings):
             found = self._search_store(question, limit)
             if found:
                 return found
@@ -242,8 +243,8 @@ class KnowledgeBase:
         if self._store is not None:
             return self._store
         embeddings = self._embeddings()
-        if self.settings.vector_provider == "qdrant":
-            store = _qdrant_store(self.settings, embeddings)
+        if _persistent(self.settings):
+            store = PgChunkStore(self._engine, embeddings)
         else:
             store = InMemoryVectorStore(embeddings)
         self._store = store
@@ -264,8 +265,8 @@ class KnowledgeBase:
             return bool(self._plain) and set(self._plain) <= self._indexed
 
     def _cover_plain(self) -> None:
-        # shortcut: memory vectors are rebuilt on the next search; qdrant points stay. Re-embed at startup if the first search must not wait.
-        if self.settings.vector_provider == "qdrant":
+        # shortcut: memory vectors are rebuilt on the next search; pgvector rows stay. Re-embed at startup if the first search must not wait.
+        if _persistent(self.settings):
             return
         with self._lock:
             missing = [item for item in self._plain.values() if item.id not in self._indexed]
@@ -273,7 +274,8 @@ class KnowledgeBase:
             self._index(missing)
 
     def _load_catalog(self) -> None:
-        rows = self._db.execute("SELECT * FROM knowledge_doc").fetchall()
+        with self._engine.connect() as conn:
+            rows = conn.execute(text("SELECT * FROM knowledge_doc")).mappings().all()
         for row in rows:
             try:
                 chunk_ids = json.loads(row["chunk_ids"])
@@ -293,37 +295,45 @@ class KnowledgeBase:
                 "chunks": [str(item) for item in chunks],
             }
             self._docs[doc["id"]] = doc
-            for chunk_id, text in zip(doc["chunkIds"], doc["chunks"]):
+            for chunk_id, chunk in zip(doc["chunkIds"], doc["chunks"]):
                 self._plain[chunk_id] = Document(
                     id=chunk_id,
-                    page_content=text,
+                    page_content=chunk,
                     metadata={"docId": doc["id"], "title": doc["title"], "source": doc["source"]},
                 )
 
     def _save_doc(self, doc: dict) -> None:
-        self._db.execute(
-            """
-            INSERT INTO knowledge_doc (doc_id, title, category, source, created_at, preview, chunk_ids, chunks)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(doc_id) DO UPDATE SET
-                title = excluded.title,
-                category = excluded.category,
-                source = excluded.source,
-                created_at = excluded.created_at,
-                preview = excluded.preview,
-                chunk_ids = excluded.chunk_ids,
-                chunks = excluded.chunks
-            """,
-            (
-                doc["id"], doc["title"], doc["category"], doc["source"], doc["createdAt"], doc["preview"],
-                json.dumps(doc["chunkIds"], ensure_ascii=False), json.dumps(doc["chunks"], ensure_ascii=False),
-            ),
-        )
-        self._db.commit()
+        with self._engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO knowledge_doc (doc_id, title, category, source, created_at, preview, chunk_ids, chunks)
+                    VALUES (:doc_id, :title, :category, :source, :created_at, :preview, :chunk_ids, :chunks)
+                    ON CONFLICT(doc_id) DO UPDATE SET
+                        title = excluded.title,
+                        category = excluded.category,
+                        source = excluded.source,
+                        created_at = excluded.created_at,
+                        preview = excluded.preview,
+                        chunk_ids = excluded.chunk_ids,
+                        chunks = excluded.chunks
+                    """
+                ),
+                {
+                    "doc_id": doc["id"],
+                    "title": doc["title"],
+                    "category": doc["category"],
+                    "source": doc["source"],
+                    "created_at": doc["createdAt"],
+                    "preview": doc["preview"],
+                    "chunk_ids": json.dumps(doc["chunkIds"], ensure_ascii=False),
+                    "chunks": json.dumps(doc["chunks"], ensure_ascii=False),
+                },
+            )
 
     def _forget_doc(self, doc_id: str) -> None:
-        self._db.execute("DELETE FROM knowledge_doc WHERE doc_id = ?", (doc_id,))
-        self._db.commit()
+        with self._engine.begin() as conn:
+            conn.execute(text("DELETE FROM knowledge_doc WHERE doc_id = :doc_id"), {"doc_id": doc_id})
 
     def _search_store(self, question: str, limit: int) -> list[dict]:
         try:
@@ -339,56 +349,140 @@ class KnowledgeBase:
 
     def _drop(self, ids: list[str], doc_id: str | None = None) -> None:
         store = self._vector_store()
-        if self.settings.vector_provider == "qdrant" and doc_id:
-            from qdrant_client import models
-
-            store.client.delete(
-                collection_name=store.collection_name,
-                points_selector=models.Filter(must=[
-                    models.FieldCondition(key="metadata.docId", match=models.MatchValue(value=doc_id)),
-                ]),
-            )
+        if _persistent(self.settings) and doc_id:
+            store.delete_doc(doc_id)
             return
         if ids:
             store.delete(ids)
 
 
-def _open_catalog(path):
-    file = Path(path)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(file, check_same_thread=False, timeout=5)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS knowledge_doc (
-            doc_id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            category TEXT NOT NULL,
-            source TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            preview TEXT NOT NULL,
-            chunk_ids TEXT NOT NULL,
-            chunks TEXT NOT NULL
-        )
-        """
-    )
-    conn.commit()
-    return conn
+def _open_catalog(engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(text(
+            """
+            CREATE TABLE IF NOT EXISTS knowledge_doc (
+                doc_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL,
+                source TEXT NOT NULL,
+                created_at BIGINT NOT NULL,
+                preview TEXT NOT NULL,
+                chunk_ids TEXT NOT NULL,
+                chunks TEXT NOT NULL
+            )
+            """
+        ))
 
 
-def _qdrant_store(settings: Settings, embeddings):
-    from langchain_qdrant import QdrantVectorStore
+def _persistent(settings: Settings) -> bool:
+    return settings.vector_provider != "memory"
 
-    return QdrantVectorStore.construct_instance(
-        embedding=embeddings,
-        client_options={
-            "url": settings.qdrant_url,
-            "api_key": settings.qdrant_api_key or None,
-            "timeout": 5,
-            "check_compatibility": False,
-        },
-        collection_name=settings.qdrant_collection,
-    )
+
+class PgChunkStore:
+    def __init__(self, engine, embeddings):
+        self.engine = engine
+        self.embeddings = embeddings
+        _open_vectors(engine)
+
+    def add_documents(self, documents: list[Document]) -> None:
+        vectors = self.embeddings.embed_documents([doc.page_content for doc in documents])
+        if len(vectors) != len(documents):
+            raise RuntimeError("embedding count mismatch")
+        with self.engine.begin() as conn:
+            for doc, vector in zip(documents, vectors):
+                values = [float(item) for item in vector]
+                if not doc.id or not values:
+                    raise RuntimeError("missing embedding")
+                meta = doc.metadata or {}
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO knowledge_chunk (chunk_id, doc_id, title, source, content, embedding)
+                        VALUES (:chunk_id, :doc_id, :title, :source, :content, CAST(:embedding AS vector))
+                        ON CONFLICT (chunk_id) DO UPDATE SET
+                            doc_id = excluded.doc_id,
+                            title = excluded.title,
+                            source = excluded.source,
+                            content = excluded.content,
+                            embedding = excluded.embedding
+                        """
+                    ),
+                    {
+                        "chunk_id": doc.id,
+                        "doc_id": str(meta.get("docId") or ""),
+                        "title": str(meta.get("title") or ""),
+                        "source": str(meta.get("source") or ""),
+                        "content": doc.page_content or "",
+                        "embedding": _vector_literal(values),
+                    },
+                )
+
+    def similarity_search_with_score(self, question: str, k: int = 4):
+        vector = [float(item) for item in self.embeddings.embed_query(question)]
+        if not vector:
+            return []
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    """
+                    SELECT content, doc_id, title, source,
+                           1 - (embedding <=> CAST(:embedding AS vector)) AS score
+                    FROM knowledge_chunk
+                    ORDER BY embedding <=> CAST(:embedding AS vector)
+                    LIMIT :k
+                    """
+                ),
+                {"embedding": _vector_literal(vector), "k": k},
+            ).mappings().all()
+        found = []
+        for row in rows:
+            found.append((
+                Document(
+                    page_content=row["content"] or "",
+                    metadata={"docId": row["doc_id"], "title": row["title"], "source": row["source"]},
+                ),
+                float(row["score"] or 0),
+            ))
+        return found
+
+    def delete_doc(self, doc_id: str) -> None:
+        with self.engine.begin() as conn:
+            conn.execute(text("DELETE FROM knowledge_chunk WHERE doc_id = :doc_id"), {"doc_id": doc_id})
+
+    def delete(self, ids: list[str] | None = None) -> None:
+        if not ids:
+            return
+        with self.engine.begin() as conn:
+            for chunk_id in ids:
+                conn.execute(
+                    text("DELETE FROM knowledge_chunk WHERE chunk_id = :chunk_id"),
+                    {"chunk_id": chunk_id},
+                )
+
+
+def _open_vectors(engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        # shortcut: exact scan, no HNSW; add an index when knowledge_chunk passes a few thousand rows
+        conn.execute(text(
+            """
+            CREATE TABLE IF NOT EXISTS knowledge_chunk (
+                chunk_id TEXT PRIMARY KEY,
+                doc_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                source TEXT NOT NULL,
+                content TEXT NOT NULL,
+                embedding vector NOT NULL
+            )
+            """
+        ))
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS knowledge_chunk_doc ON knowledge_chunk (doc_id)"
+        ))
+
+
+def _vector_literal(values: list[float]) -> str:
+    return "[" + ",".join(f"{item:.8g}" for item in values) + "]"
 
 
 def _hit(doc: Document, score: float) -> dict:

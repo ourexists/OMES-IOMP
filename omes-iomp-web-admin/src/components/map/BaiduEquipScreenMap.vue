@@ -1,7 +1,7 @@
 ﻿<script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { EquipRecord } from '@/api/device'
+import { fetchEquipRealtimeList, type EquipRecord, type SceneMapPoint } from '@/api/device'
 import {
   applyBaiduMapStyle,
   BAIDU_MAP_SCREEN_STYLE_ID,
@@ -18,15 +18,18 @@ import {
   mapDotFillColor,
   mapDotRadius,
   mapDotShouldRipple,
+  finishScenePoints,
   prepareSceneMapPoints,
   sceneDisplayCoord,
   scenePointOverlaySnapshot,
+  type SceneAggDevice,
   type SceneAggregatePoint,
 } from '@/utils/equip-screen-map'
 
 const props = withDefaults(
   defineProps<{
-    devices: EquipRecord[]
+    devices?: EquipRecord[]
+    points?: SceneMapPoint[]
     fitViewKey?: number
     height?: number
   }>(),
@@ -39,6 +42,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   ready: []
   error: [message: string]
+  view: [bounds: { minLng: number; minLat: number; maxLng: number; maxLat: number }]
 }>()
 
 const { t } = useI18n()
@@ -61,6 +65,7 @@ interface ScreenOverlayEntry {
 const overlayById = new Map<string, ScreenOverlayEntry>()
 const infoById = new Map<string, BMapGL.InfoWindow>()
 const overlaySnapById = new Map<string, string>()
+const previewByScene = new Map<string, SceneAggDevice[]>()
 let userInteracting = false
 let initToken = 0
 let openMarkerId: string | null = null
@@ -100,8 +105,29 @@ function scheduleResize(options?: { eager?: boolean }) {
 
 defineExpose({ refreshMapSize, mapReady, mapLoading, mapError })
 
-function toScenePoints(list: EquipRecord[]): SceneAggregatePoint[] {
-  return prepareSceneMapPoints(filterEquipWithCoords(list))
+function toScenePoints(): SceneAggregatePoint[] {
+  if (props.points) {
+    return finishScenePoints(
+      props.points.map((item) => ({
+        sceneCode: item.sceneCode,
+        sceneName: item.sceneName,
+        lng: Number(item.lng),
+        lat: Number(item.lat),
+        sceneStats: {
+          total: item.total ?? 0,
+          online: item.online ?? 0,
+          offline: item.offline ?? 0,
+          running: item.running ?? 0,
+          stopped: item.stopped ?? 0,
+          alarm: item.alarm ?? 0,
+          devices: item.devices,
+        },
+        devices: previewByScene.get(item.sceneCode) ?? [],
+        isSceneAggregate: true as const,
+      })),
+    )
+  }
+  return prepareSceneMapPoints(filterEquipWithCoords(props.devices ?? []))
 }
 
 function escapeHtml(text: string): string {
@@ -176,7 +202,7 @@ function applyInfoWindowDarkTheme() {
   })
 }
 
-function openInfoWindowForId(id: string) {
+async function openInfoWindowForId(id: string) {
   if (!map || !window.BMapGL) {
     return
   }
@@ -189,6 +215,36 @@ function openInfoWindowForId(id: string) {
   const mapPoint = new window.BMapGL.Point(coord.lng, coord.lat)
   openMarkerId = id
   map.openInfoWindow(info, mapPoint)
+  if (!entry.point.sceneCode.startsWith('c:') && entry.point.devices.length === 0 && entry.point.sceneStats.total > 0 && entry.point.sceneCode) {
+    const sceneCode = entry.point.sceneCode
+    try {
+      const page = await fetchEquipRealtimeList({
+        workshopCode: sceneCode,
+        page: 1,
+        pageSize: 8,
+        needWorkshopCascade: false,
+      })
+      if (openMarkerId !== id) {
+        return
+      }
+      const devices: SceneAggDevice[] = (page.records ?? []).map((item) => ({
+        name: item.name || item.selfCode || '-',
+        selfCode: item.selfCode,
+        onlineState: item.onlineState,
+        runState: item.runState,
+        alarmState: item.alarmState,
+        attrs: (item.attrs ?? []).slice(0, 4),
+        alarmTexts: item.alarmTexts,
+      }))
+      previewByScene.set(sceneCode, devices)
+      const next = { ...entry.point, devices }
+      entry.point = next
+      info.setContent(wrapInfoWindowHtml(buildSceneInfoWindowTitle(next), buildSceneInfoWindowHtml(t, next)))
+      window.requestAnimationFrame(() => applyInfoWindowDarkTheme())
+    } catch {
+      /* 预览失败时保留场景统计 */
+    }
+  }
   window.requestAnimationFrame(() => {
     applyInfoWindowDarkTheme()
     window.requestAnimationFrame(() => applyInfoWindowDarkTheme())
@@ -263,12 +319,12 @@ function removeStaleOverlays(nextIds: Set<string>) {
   }
 }
 
-function syncOverlays(list: EquipRecord[]) {
+function syncOverlays() {
   if (!map || !window.BMapGL?.Point) {
     return
   }
   try {
-    const points = toScenePoints(list)
+    const points = toScenePoints()
     const nextIds = new Set(points.map((item) => item.id))
     for (const point of points) {
       upsertOverlay(point)
@@ -279,11 +335,11 @@ function syncOverlays(list: EquipRecord[]) {
   }
 }
 
-function fitMapToPoints(list: EquipRecord[]) {
+function fitMapToPoints() {
   if (!map || !window.BMapGL || userInteracting) {
     return
   }
-  const points = toScenePoints(list)
+  const points = toScenePoints()
   if (points.length === 0) {
     return
   }
@@ -324,14 +380,14 @@ function fitMapToPoints(list: EquipRecord[]) {
   scheduleResize({ eager: true })
 }
 
-function scheduleOverlaysAndFit(list: EquipRecord[], fit: boolean) {
+function scheduleOverlaysAndFit(fit: boolean) {
   const job = ++markerJob
   if (!fit) {
     window.requestAnimationFrame(() => {
       if (job !== markerJob || !map) {
         return
       }
-      syncOverlays(list)
+      syncOverlays()
     })
     return
   }
@@ -339,12 +395,12 @@ function scheduleOverlaysAndFit(list: EquipRecord[], fit: boolean) {
     if (job !== markerJob || !map) {
       return
     }
-    fitMapToPoints(list)
+    fitMapToPoints()
     window.requestAnimationFrame(() => {
       if (job !== markerJob || !map) {
         return
       }
-      syncOverlays(list)
+      syncOverlays()
       scheduleResize()
     })
   }, 200)
@@ -371,10 +427,12 @@ function initMap() {
   map.addEventListener('dragend', () => {
     userInteracting = false
     scheduleResize()
+    scheduleView()
   })
   map.addEventListener('zoomend', () => {
     userInteracting = false
     scheduleResize()
+    scheduleView()
   })
 
   mapReady.value = true
@@ -382,8 +440,30 @@ function initMap() {
   mapError.value = ''
 
   scheduleResize()
-  scheduleOverlaysAndFit(props.devices, true)
+  scheduleOverlaysAndFit(true)
+  scheduleView()
   emit('ready')
+}
+
+let viewTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleView() {
+  if (viewTimer != null) {
+    clearTimeout(viewTimer)
+  }
+  viewTimer = window.setTimeout(() => {
+    viewTimer = null
+    if (!map) {
+      return
+    }
+    const bounds = map.getBounds()
+    const sw = bounds?.getSouthWest()
+    const ne = bounds?.getNorthEast()
+    if (!sw || !ne) {
+      return
+    }
+    emit('view', { minLng: sw.lng, minLat: sw.lat, maxLng: ne.lng, maxLat: ne.lat })
+  }, 280)
 }
 
 function destroyMap() {
@@ -480,8 +560,8 @@ async function bootstrapMap() {
 }
 
 watch(
-  () => props.devices,
-  (list) => {
+  () => [props.points, props.devices] as const,
+  () => {
     if (!mapReady.value) {
       return
     }
@@ -490,7 +570,7 @@ watch(
     }
     overlaySyncTimer = window.setTimeout(() => {
       overlaySyncTimer = null
-      scheduleOverlaysAndFit(list, false)
+      scheduleOverlaysAndFit(false)
     }, 100)
   },
 )
@@ -502,7 +582,7 @@ watch(
       return
     }
     userInteracting = false
-    fitMapToPoints(props.devices)
+    fitMapToPoints()
   },
 )
 

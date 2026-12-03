@@ -198,14 +198,5 @@ omes:
     stream-persist-batch-flush-ms: ${OMES_EQUIP_STREAM_PERSIST_BATCH_FLUSH_MS:200}
     # stream eventId Redis 幂等键存活时间（小时）；过期后同 eventId 可再次入库
     stream-persist-idempotent-ttl-hours: ${OMES_EQUIP_STREAM_PERSIST_IDEMPOTENT_TTL_HOURS:168}
-  mock:
-    data:
-      # 启动时写入 1000 台模拟设备和对应场景；已有产品 MOCK-PUMP 则跳过
-      enabled: ${OMES_MOCK_DATA:true}
-      count: ${OMES_MOCK_COUNT:1000}
-      broker: ${OMES_MOCK_BROKER:tcp://127.0.0.1:1883}
-      topic: ${OMES_MOCK_TOPIC:omes/mock/equip}
-      username: ${OMES_MOCK_USERNAME:}
-      password: ${OMES_MOCK_PASSWORD:}
 
 

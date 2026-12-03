@@ -10,6 +10,7 @@ import com.ourexists.era.framework.orm.mybatisplus.service.AbstractMyBatisPlusSe
 import com.ourexists.omes.device.mapper.EquipHealthIndicatorMapper;
 import com.ourexists.omes.device.model.EquipHealthIndicatorDto;
 import com.ourexists.omes.device.model.EquipHealthIndicatorPageQuery;
+import com.ourexists.omes.device.model.EquipHealthSummaryDto;
 import com.ourexists.omes.device.pojo.EquipHealthIndicator;
 import com.ourexists.omes.device.service.EquipHealthIndicatorService;
 import org.springframework.stereotype.Service;
@@ -17,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
@@ -63,6 +65,81 @@ public class EquipHealthIndicatorServiceImpl extends AbstractMyBatisPlusService<
     public void saveBatch(List<EquipHealthIndicatorDto> list) {
         for (EquipHealthIndicatorDto dto : list) {
             saveOrUpdate(dto);
+        }
+    }
+
+    @Override
+    public EquipHealthSummaryDto summarize(Date statTime, String tenantId, List<String> workshopCodes) {
+        EquipHealthSummaryDto summary = new EquipHealthSummaryDto();
+        if (workshopCodes != null && workshopCodes.isEmpty()) {
+            return summary;
+        }
+        Date day = statTime == null ? new Date() : statTime;
+        List<Map<String, Object>> rows = this.baseMapper.summarizeByLevel(
+                tenantId,
+                DateUtil.getDayStart(day),
+                DateUtil.getDayEnd(day),
+                workshopCodes);
+        long scoreSum = 0;
+        long total = 0;
+        for (Map<String, Object> row : rows) {
+            int level = intValue(first(row, "health_level", "healthLevel"));
+            long cnt = longValue(first(row, "cnt", "CNT"));
+            scoreSum += longValue(first(row, "score_sum", "scoreSum"));
+            total += cnt;
+            if (level <= 0) {
+                summary.setHealthy(summary.getHealthy() + (int) cnt);
+            } else if (level == 1) {
+                summary.setAttention(summary.getAttention() + (int) cnt);
+            } else if (level == 2) {
+                summary.setWarning(summary.getWarning() + (int) cnt);
+            } else {
+                summary.setFault(summary.getFault() + (int) cnt);
+            }
+        }
+        if (total > 0) {
+            summary.setAvgScore((int) Math.round(scoreSum / (double) total));
+        }
+        return summary;
+    }
+
+    private static Object first(Map<String, Object> row, String... keys) {
+        if (row == null) {
+            return null;
+        }
+        for (String key : keys) {
+            if (row.containsKey(key) && row.get(key) != null) {
+                return row.get(key);
+            }
+        }
+        return null;
+    }
+
+    private static int intValue(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        if (value == null) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value));
+        } catch (NumberFormatException ex) {
+            return 0;
+        }
+    }
+
+    private static long longValue(Object value) {
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        if (value == null) {
+            return 0;
+        }
+        try {
+            return Long.parseLong(String.valueOf(value));
+        } catch (NumberFormatException ex) {
+            return 0;
         }
     }
 }

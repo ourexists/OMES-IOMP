@@ -13,6 +13,7 @@ import com.ourexists.omes.device.model.EquipAttr;
 import com.ourexists.omes.device.model.EquipDto;
 import com.ourexists.omes.device.model.EquipPageQuery;
 import com.ourexists.omes.device.model.EquipRealtimeScopeQuery;
+import com.ourexists.omes.device.model.WorkshopEquipCount;
 import com.ourexists.omes.device.model.WorkshopTreeNode;
 import com.ourexists.omes.device.pojo.Equip;
 import com.ourexists.omes.device.pojo.Product;
@@ -25,8 +26,10 @@ import com.ourexists.omes.portal.device.cache.EquipRealtimeIndexRules;
 import com.ourexists.omes.portal.device.cache.EquipRealtimeRedisKeys;
 import com.ourexists.omes.portal.device.cache.EquipRealtimeRedisLua;
 import com.ourexists.omes.portal.device.cache.WorkshopChainCache;
+import com.ourexists.omes.portal.device.geo.WorkshopGeoStore;
 import com.ourexists.omes.portal.device.model.EquipCountDto;
 import com.ourexists.omes.portal.device.model.EquipRealtimePageQuery;
+import com.ourexists.omes.portal.device.model.SceneMapPoint;
 import lombok.Getter;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -34,6 +37,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -72,6 +76,9 @@ public class EquipRealtimeQueryService {
 
     @Autowired
     private EquipUserWorkshopLimit workshopLimit;
+
+    @Autowired
+    private WorkshopGeoStore workshopGeoStore;
 
     public RealtimePage selectPage(EquipRealtimePageQuery query) throws EraCommonException {
         int page = EquipRealtimeIndexRules.clampPage(query == null ? null : query.getPage());
@@ -135,6 +142,288 @@ public class EquipRealtimeQueryService {
         result.setOffline(sat(Math.max(0, total - online)));
         result.setStopped(sat(Math.max(0, online - run)));
         return result;
+    }
+
+    /**
+     * 地图一个点是一个有经纬度的场景。视野用 PostGIS；点太多时按网格聚合成场景数。
+     * shortcut: 不处理跨日期变更线。账号被限制了场景范围时仍走原来的设备数聚合，不用视野查询。有名称或编号筛选且单场景超过 8000 台时，点的颜色只按总数。
+     */
+    public List<SceneMapPoint> selectSceneMap(EquipPageQuery query) throws EraCommonException {
+        if (query == null) {
+            query = new EquipPageQuery();
+        }
+        List<String> authorized = workshopLimit.authorizedOrNull(query.getLimitUserWorkshop());
+        if (authorized != null) {
+            if (authorized.isEmpty()) {
+                return List.of();
+            }
+            query.setWorkshopCodes(authorized);
+        }
+        if (authorized == null && workshopGeoStore.ready() && query.getMinLng() != null && query.getMinLat() != null
+                && query.getMaxLng() != null && query.getMaxLat() != null) {
+            return selectSceneMapInView(query);
+        }
+        List<WorkshopEquipCount> counts = equipService.listWorkshopCounts(query);
+        if (counts.isEmpty()) {
+            return List.of();
+        }
+        counts.sort((a, b) -> Long.compare(b.getTotal(), a.getTotal()));
+        if (counts.size() > 2000) {
+            counts = new ArrayList<>(counts.subList(0, 2000));
+        }
+        List<String> codes = new ArrayList<>(counts.size());
+        for (WorkshopEquipCount count : counts) {
+            codes.add(count.getWorkshopCode());
+        }
+        List<Workshop> workshops = workshopService.queryByCodes(codes);
+        java.util.Map<String, Workshop> byCode = new java.util.HashMap<>();
+        if (workshops != null) {
+            for (Workshop workshop : workshops) {
+                if (workshop != null && StringUtils.hasText(workshop.getSelfCode())) {
+                    byCode.put(workshop.getSelfCode(), workshop);
+                }
+            }
+        }
+        String name = blank(query.getName());
+        String selfCode = blank(query.getSelfCode());
+        String type = blank(query.getType());
+        boolean structured = name == null && selfCode == null;
+        String tenantId = tenantId();
+        List<SceneMapPoint> points = new ArrayList<>();
+        for (WorkshopEquipCount count : counts) {
+            Workshop workshop = byCode.get(count.getWorkshopCode());
+            double[] coord = sceneCoord(workshop);
+            if (coord == null) {
+                continue;
+            }
+            int total = sat(count.getTotal());
+            int online;
+            int running;
+            int alarm;
+            if (structured) {
+                List<String> base = new ArrayList<>();
+                base.add(EquipRealtimeRedisKeys.workshopExact(tenantId, count.getWorkshopCode()));
+                if (type != null) {
+                    base.add(EquipRealtimeRedisKeys.type(tenantId, type));
+                }
+                online = sat(cardOf(withState(EquipRealtimeRedisKeys.online(tenantId), base)));
+                running = sat(cardOf(withState(EquipRealtimeRedisKeys.run(tenantId), base)));
+                alarm = sat(cardOf(withState(EquipRealtimeRedisKeys.alarm(tenantId), base)));
+            } else if (total <= EquipRealtimeIndexRules.MEMBER_IN_LIMIT) {
+                EquipRealtimeScopeQuery scope = new EquipRealtimeScopeQuery()
+                        .setName(name)
+                        .setSelfCode(selfCode)
+                        .setType(type)
+                        .setWorkshopCodes(List.of(count.getWorkshopCode()));
+                List<String> sns = equipService.listRealtimeSelfCodes(scope, EquipRealtimeIndexRules.MEMBER_IN_LIMIT);
+                online = countMembers(EquipRealtimeRedisKeys.online(tenantId), sns);
+                running = countMembers(EquipRealtimeRedisKeys.run(tenantId), sns);
+                alarm = countMembers(EquipRealtimeRedisKeys.alarm(tenantId), sns);
+            } else {
+                online = total;
+                running = 0;
+                alarm = 0;
+            }
+            if (online > total) {
+                online = total;
+            }
+            SceneMapPoint point = new SceneMapPoint();
+            point.setSceneCode(workshop.getSelfCode());
+            point.setSceneName(StringUtils.hasText(workshop.getName()) ? workshop.getName() : workshop.getSelfCode());
+            point.setLng(coord[0]);
+            point.setLat(coord[1]);
+            point.setTotal(total);
+            point.setOnline(online);
+            point.setOffline(Math.max(0, total - online));
+            point.setRunning(Math.min(running, total));
+            point.setStopped(0);
+            point.setAlarm(Math.min(alarm, total));
+            points.add(point);
+        }
+        return points;
+    }
+
+    private List<SceneMapPoint> selectSceneMapInView(EquipPageQuery query) {
+        String codePrefix = StringUtils.hasText(query.getWorkshopCode()) ? query.getWorkshopCode().trim() : null;
+        List<WorkshopGeoStore.GeoScene> scenes = workshopGeoStore.view(
+                query.getMinLng(), query.getMinLat(), query.getMaxLng(), query.getMaxLat(), codePrefix);
+        String name = blank(query.getName());
+        String selfCode = blank(query.getSelfCode());
+        String type = blank(query.getType());
+        boolean structured = name == null && selfCode == null;
+        String tenantId = tenantId();
+        java.util.Map<String, Integer> deviceTotals = deviceTotals(query, scenes);
+        List<SceneMapPoint> points = new ArrayList<>(scenes.size());
+        for (WorkshopGeoStore.GeoScene scene : scenes) {
+            SceneMapPoint point = new SceneMapPoint();
+            point.setLng(scene.lng());
+            point.setLat(scene.lat());
+            if (!StringUtils.hasText(scene.selfCode())) {
+                point.setClustered(true);
+                point.setSceneCode("c:" + scene.lng() + ":" + scene.lat());
+                point.setSceneName(scene.total() + "个场景");
+                point.setTotal(scene.total());
+                List<String> codes = splitCodes(scene.codes());
+                int devices = 0;
+                for (String code : codes) {
+                    devices += deviceTotals.getOrDefault(code, 0);
+                }
+                int online = 0;
+                int running = 0;
+                int alarm = 0;
+                if (devices > 0 && structured) {
+                    int[] hit = sumWorkshopStates(tenantId, type, codes);
+                    online = Math.min(devices, hit[0]);
+                    running = Math.min(devices, hit[1]);
+                    alarm = Math.min(devices, hit[2]);
+                } else if (devices > 0 && devices <= EquipRealtimeIndexRules.MEMBER_IN_LIMIT) {
+                    EquipRealtimeScopeQuery scope = new EquipRealtimeScopeQuery()
+                            .setName(name)
+                            .setSelfCode(selfCode)
+                            .setType(type)
+                            .setWorkshopCodes(codes);
+                    List<String> sns = equipService.listRealtimeSelfCodes(scope, EquipRealtimeIndexRules.MEMBER_IN_LIMIT);
+                    online = Math.min(devices, countMembers(EquipRealtimeRedisKeys.online(tenantId), sns));
+                    running = Math.min(devices, countMembers(EquipRealtimeRedisKeys.run(tenantId), sns));
+                    alarm = Math.min(devices, countMembers(EquipRealtimeRedisKeys.alarm(tenantId), sns));
+                } else if (devices > 0) {
+                    // shortcut: 名称筛选下设备超过 8000 时不再逐台对状态，在线按设备总数计
+                    online = devices;
+                }
+                point.setDevices(devices);
+                point.setOnline(online);
+                point.setOffline(Math.max(0, devices - online));
+                point.setRunning(running);
+                point.setAlarm(alarm);
+                points.add(point);
+                continue;
+            }
+            int total = deviceTotals.getOrDefault(scene.selfCode(), 0);
+            int online = 0;
+            int running = 0;
+            int alarm = 0;
+            if (total > 0 && structured) {
+                List<String> base = new ArrayList<>();
+                base.add(EquipRealtimeRedisKeys.workshopExact(tenantId, scene.selfCode()));
+                if (type != null) {
+                    base.add(EquipRealtimeRedisKeys.type(tenantId, type));
+                }
+                online = Math.min(total, sat(cardOf(withState(EquipRealtimeRedisKeys.online(tenantId), base))));
+                running = Math.min(total, sat(cardOf(withState(EquipRealtimeRedisKeys.run(tenantId), base))));
+                alarm = Math.min(total, sat(cardOf(withState(EquipRealtimeRedisKeys.alarm(tenantId), base))));
+            }
+            point.setSceneCode(scene.selfCode());
+            point.setSceneName(StringUtils.hasText(scene.name()) ? scene.name() : scene.selfCode());
+            point.setTotal(total);
+            point.setOnline(online);
+            point.setOffline(Math.max(0, total - online));
+            point.setRunning(running);
+            point.setAlarm(alarm);
+            points.add(point);
+        }
+        return points;
+    }
+
+    private java.util.Map<String, Integer> deviceTotals(EquipPageQuery query, List<WorkshopGeoStore.GeoScene> scenes) {
+        List<String> codes = new ArrayList<>();
+        for (WorkshopGeoStore.GeoScene scene : scenes) {
+            if (StringUtils.hasText(scene.selfCode())) {
+                codes.add(scene.selfCode());
+            } else {
+                codes.addAll(splitCodes(scene.codes()));
+            }
+        }
+        java.util.Map<String, Integer> totals = new java.util.HashMap<>();
+        if (codes.isEmpty()) {
+            return totals;
+        }
+        if (query.getWorkshopCodes() != null) {
+            codes.retainAll(query.getWorkshopCodes());
+            if (codes.isEmpty()) {
+                return totals;
+            }
+        }
+        EquipPageQuery countQuery = new EquipPageQuery();
+        countQuery.setWorkshopCodes(codes);
+        countQuery.setName(query.getName());
+        countQuery.setSelfCode(query.getSelfCode());
+        countQuery.setType(query.getType());
+        for (WorkshopEquipCount count : equipService.listWorkshopCounts(countQuery)) {
+            totals.put(count.getWorkshopCode(), sat(count.getTotal()));
+        }
+        return totals;
+    }
+
+    private int[] sumWorkshopStates(String tenantId, String type, List<String> codes) {
+        int online = 0;
+        int running = 0;
+        int alarm = 0;
+        String typeKey = type == null ? null : EquipRealtimeRedisKeys.type(tenantId, type);
+        for (int i = 0; i < codes.size(); i += 400) {
+            List<String> part = codes.subList(i, Math.min(i + 400, codes.size()));
+            List<String> workshopKeys = new ArrayList<>(part.size());
+            for (String code : part) {
+                workshopKeys.add(EquipRealtimeRedisKeys.workshopExact(tenantId, code));
+            }
+            int[] hit = EquipRealtimeRedisLua.sumWorkshopStates(
+                    stringRedisTemplate,
+                    EquipRealtimeRedisKeys.online(tenantId),
+                    EquipRealtimeRedisKeys.run(tenantId),
+                    EquipRealtimeRedisKeys.alarm(tenantId),
+                    typeKey,
+                    workshopKeys);
+            online = sat((long) online + hit[0]);
+            running = sat((long) running + hit[1]);
+            alarm = sat((long) alarm + hit[2]);
+        }
+        return new int[]{online, running, alarm};
+    }
+
+    private static List<String> splitCodes(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return List.of();
+        }
+        String[] parts = raw.split(",");
+        List<String> codes = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            if (StringUtils.hasText(part)) {
+                codes.add(part.trim());
+            }
+        }
+        return codes;
+    }
+
+    private static List<String> withState(String stateKey, List<String> rest) {
+        List<String> keys = new ArrayList<>(rest.size() + 1);
+        keys.add(stateKey);
+        keys.addAll(rest);
+        return keys;
+    }
+
+    /** 与前端 parseEquipLngLat 相同：空、0,0、越界都不当坐标。 */
+    private static double[] sceneCoord(Workshop workshop) {
+        if (workshop == null) {
+            return null;
+        }
+        Double lng = coord(workshop.getLng());
+        Double lat = coord(workshop.getLat());
+        if (lng == null || lat == null) {
+            return null;
+        }
+        if (lng == 0 && lat == 0) {
+            return null;
+        }
+        if (Math.abs(lng) > 180 || Math.abs(lat) > 90) {
+            return null;
+        }
+        return new double[]{lng, lat};
+    }
+
+    private static Double coord(BigDecimal value) {
+        if (value == null) {
+            return null;
+        }
+        return value.doubleValue();
     }
 
     private RealtimePage pageWithoutState(EquipRealtimePageQuery query, List<String> authorized, int page, int pageSize) {
