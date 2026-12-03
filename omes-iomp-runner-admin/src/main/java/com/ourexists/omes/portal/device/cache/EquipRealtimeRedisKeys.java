@@ -79,4 +79,9 @@ public final class EquipRealtimeRedisKeys {
     public static String countCache(String tenantId, String digest) {
         return "{" + tenantId + "}omes:equip_rt:cnt:" + digest;
     }
+
+    /** 设备编号 → 租户。不进 Lua，避免和带 hash tag 的租户键跨 slot。 */
+    public static String snTenant() {
+        return "omes:equip_rt:sn2tenant";
+    }
 }

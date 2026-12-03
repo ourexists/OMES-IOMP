@@ -160,6 +160,7 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
                 productCode = row.getType();
             }
             replaceStructure(tenantId, sn, er.getWorkshopCode(), null, productCode, null);
+            forgetSnTenant(sn);
             EquipRealtimeRedisLua.executeRemove(
                     redisTemplate,
                     Arrays.asList(
@@ -407,6 +408,34 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
                 runScore,
                 EquipRealtimeIndexRules.as01(EquipRealtimeIndexRules.inAlarmUi(rt.getOnlineState(), rt.getAlarmState())),
                 alarmScore);
+        rememberSnTenant(sn, tenantId);
+    }
+
+    /**
+     * 采集回调默认落在系统租户。按编号把上下文改到这台设备真正的租户，后面的 get / 写入才会打到页面读的那份缓存。
+     */
+    public void bindTenant(String selfCode) {
+        if (!StringUtils.hasText(selfCode) || UserContext.getTenant() == null) {
+            return;
+        }
+        Object value = stringRedisTemplate.opsForHash().get(EquipRealtimeRedisKeys.snTenant(), selfCode);
+        if (value instanceof String tenantId && StringUtils.hasText(tenantId)) {
+            UserContext.getTenant().setTenantId(tenantId);
+        }
+    }
+
+    private void rememberSnTenant(String selfCode, String tenantId) {
+        if (!StringUtils.hasText(selfCode) || !StringUtils.hasText(tenantId)) {
+            return;
+        }
+        stringRedisTemplate.opsForHash().put(EquipRealtimeRedisKeys.snTenant(), selfCode, tenantId);
+    }
+
+    private void forgetSnTenant(String selfCode) {
+        if (!StringUtils.hasText(selfCode)) {
+            return;
+        }
+        stringRedisTemplate.opsForHash().delete(EquipRealtimeRedisKeys.snTenant(), selfCode);
     }
 
     @Override

@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.ourexists.omes.device.core.equip.cache.*;
+import com.ourexists.omes.portal.device.cache.DEquipRealtimeManager;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +24,9 @@ public class TcMqttEquipDataParser implements EquipDataParser {
 
     @Autowired
     private EquipRealtimeManager equipRealtimeManager;
+
+    @Autowired
+    private DEquipRealtimeManager equipRealtimeTenant;
 
     @Autowired
     private AlarmRuleProcessor alarmRuleProcessor;
@@ -75,6 +79,7 @@ public class TcMqttEquipDataParser implements EquipDataParser {
                 }
                 String code = object.getString(config.getCodeField());
                 String ssn = sn + group.getPrefix() + code;
+                equipRealtimeTenant.bindTenant(ssn);
                 EquipRealtime equipRealtime = equipRealtimeManager.get(ssn);
                 if (equipRealtime == null || equipRealtime.getEquipRealtimeConfig() == null
                         || !gwId.equals(equipRealtime.getEquipRealtimeConfig().getGwId())) {

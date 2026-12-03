@@ -160,13 +160,14 @@ public class EquipServiceImpl extends AbstractMyBatisPlusService<EquipMapper, Eq
 
     private LambdaQueryWrapper<Equip> scopeWrapper(EquipRealtimeScopeQuery query, boolean orderById) {
         LambdaQueryWrapper<Equip> wrapper = new LambdaQueryWrapper<Equip>()
-                .select(Equip::getId, Equip::getName, Equip::getSelfCode, Equip::getType, Equip::getWorkshopCode)
                 .eq(StringUtils.hasText(query.getSelfCode()), Equip::getSelfCode, query.getSelfCode())
                 .eq(StringUtils.hasText(query.getType()), Equip::getType, query.getType())
                 .like(StringUtils.hasText(query.getName()), Equip::getName, query.getName())
                 .in(!CollectionUtils.isEmpty(query.getWorkshopCodes()), Equip::getWorkshopCode, query.getWorkshopCodes())
                 .in(!CollectionUtils.isEmpty(query.getSelfCodes()), Equip::getSelfCode, query.getSelfCodes());
         if (orderById) {
+            // count() 会把 select 列写进 COUNT(...)，PostgreSQL 没有多参数 count
+            wrapper.select(Equip::getId, Equip::getName, Equip::getSelfCode, Equip::getType, Equip::getWorkshopCode);
             wrapper.orderByDesc(Equip::getId);
         }
         return wrapper;

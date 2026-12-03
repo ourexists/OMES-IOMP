@@ -124,7 +124,7 @@ export function fetchEquipPage(params: Record<string, unknown>) {
 export async function fetchEquipRealtimeList(query: EquipRealtimeQuery = {}): Promise<EquipRealtimeListResult> {
   const result = await postPage<EquipRecord>('/equip/selectRealtimePage', {
     page: query.page ?? 1,
-    pageSize: query.pageSize ?? 24,
+    pageSize: query.pageSize ?? 20,
     needWorkshopCascade: true,
     workshopCode: query.workshopCode,
     name: query.name,

@@ -5,6 +5,7 @@ import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
 import com.ourexists.era.framework.core.utils.CollectionUtil;
 import com.ourexists.omes.device.core.equip.cache.*;
+import com.ourexists.omes.portal.device.cache.DEquipRealtimeManager;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -26,6 +27,9 @@ public class JSONEquipDataParser implements EquipDataParser {
     private EquipRealtimeManager equipRealtimeManager;
 
     @Autowired
+    private DEquipRealtimeManager equipRealtimeTenant;
+
+    @Autowired
     private AlarmRuleProcessor alarmRuleProcessor;
 
     @Override
@@ -43,6 +47,7 @@ public class JSONEquipDataParser implements EquipDataParser {
         JSONObject[] devArrays = devArray.toArray(JSONObject.class);
         for (JSONObject object : devArrays) {
             String ssn = getStringByPath(object, CODE_KEY);
+            equipRealtimeTenant.bindTenant(ssn);
             EquipRealtime equipRealtime = equipRealtimeManager.get(ssn);
             if (equipRealtime == null || equipRealtime.getEquipRealtimeConfig() == null ||
                     !gwId.equals(equipRealtime.getEquipRealtimeConfig().getGwId())) {

@@ -23,7 +23,7 @@ const { t } = useI18n()
 const router = useRouter()
 
 const REALTIME_POLL_MS = 5000
-const REALTIME_PAGE_SIZE = 24
+const REALTIME_PAGE_SIZE = 20
 const VIEW_STORAGE_KEY = 'equip_realtime_view'
 const FILTER_STORAGE_KEY = 'equip_realtime_filter'
 
@@ -194,7 +194,7 @@ function onSearch() {
 }
 
 function onPageChange(nextPage: number, nextSize: number) {
-  const size = nextSize === 48 ? 48 : REALTIME_PAGE_SIZE
+  const size = nextSize === 40 ? 40 : REALTIME_PAGE_SIZE
   if (size !== pageSize.value) {
     pageSize.value = size
     page.value = 1
@@ -460,7 +460,7 @@ onUnmounted(() => {
               :current="page"
               :page-size="pageSize"
               :total="listTotal"
-              :page-size-options="['24', '48']"
+              :page-size-options="['20', '40']"
               show-size-changer
               :show-quick-jumper="false"
               :show-total="(total: number) => t('realtimePage.paginationTotal', { total })"
