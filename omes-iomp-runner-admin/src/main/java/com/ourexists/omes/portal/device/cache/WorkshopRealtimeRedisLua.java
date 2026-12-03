@@ -18,9 +18,9 @@ final class WorkshopRealtimeRedisLua {
 
     static {
         UPSERT_SCRIPT.setScriptText("""
-                redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))
-                local wid = ARGV[3]
-                local flags = ARGV[4]
+                redis.call('SET', KEYS[1], ARGV[1])
+                local wid = ARGV[2]
+                local flags = ARGV[3]
                 if flags ~= nil and flags ~= '' then
                   for i = 2, #KEYS do
                     local f = string.sub(flags, i - 1, i - 1)
@@ -64,27 +64,23 @@ final class WorkshopRealtimeRedisLua {
         CLEAR_TENANT_SCRIPT.setResultType(Long.class);
     }
 
-    /** 与 CacheConfig 中 RedisCache 默认 TTL 一致（分钟） */
-    static final int CACHE_TTL_SECONDS = 30 * 60;
-
     private WorkshopRealtimeRedisLua() {
     }
 
     /**
-     * KEYS[1] 主缓存；KEYS[2..] 为涉及的 gw Set，顺序与 ARGV[4] 逐字符对应（o=仅删、n=仅加、b=仍绑定仅 SADD 幂等）。
+     * 主缓存不过期，仅显式 remove / clear 时删除。
+     * KEYS[1] 主缓存；KEYS[2..] 为涉及的 gw Set，顺序与 ARGV[3] 逐字符对应（o=仅删、n=仅加、b=仍绑定仅 SADD 幂等）。
      */
     static void executeUpsert(
             RedisTemplate<String, Object> redisTemplate,
             List<String> keys,
             Object workshopPayload,
-            int ttlSeconds,
             String workshopId,
             String gwFlags) {
         redisTemplate.execute(
                 UPSERT_SCRIPT,
                 keys,
                 workshopPayload,
-                ttlSeconds,
                 workshopId,
                 gwFlags == null ? "" : gwFlags);
     }

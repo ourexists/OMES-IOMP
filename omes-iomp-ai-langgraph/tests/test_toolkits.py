@@ -69,6 +69,12 @@ def test_analysis_chart_and_documents_share_the_rows(tmp_path):
     assert ppt.read_bytes()[:2] == b"PK"
     text_body = read_excel(str(excel))
     assert "EQ-1" in text_body
+    assert json.loads(agent_tools()[4].invoke({
+        "title": "告警",
+        "labels_json": json.dumps(labels),
+        "values_json": json.dumps(values),
+        "kind": "bar",
+    }))["series"][0]["data"] == values
 
 
 def test_pdf_keeps_the_tail_of_a_long_conclusion(tmp_path):
@@ -96,9 +102,3 @@ def _assert_pdf_keeps_the_tail(tmp_path):
         text = "\n".join((page.extract_text() or "") for page in PdfReader(path).pages)
         assert tail in text
         assert all(tail not in line or len(line) < len(summary) for line in text.splitlines())
-    assert json.loads(agent_tools()[4].invoke({
-        "title": "告警",
-        "labels_json": json.dumps(labels),
-        "values_json": json.dumps(values),
-        "kind": "bar",
-    }))["series"][0]["data"] == values

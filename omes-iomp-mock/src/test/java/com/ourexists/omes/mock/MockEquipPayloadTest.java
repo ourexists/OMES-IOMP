@@ -28,4 +28,16 @@ public class MockEquipPayloadTest {
         assertEquals("MOCK-A01", MockEquipContract.areaCode(1));
         assertEquals("MOCK-L001", MockEquipContract.lineCode(1));
     }
+
+    @Test
+    public void attributesMoveEveryPublishStep() {
+        double[] first = MockMqttPublisher.point(1, 0);
+        double[] next = MockMqttPublisher.point(1, 1);
+        assertTrue(first[0] != next[0]);
+        assertTrue(first[1] != next[1]);
+        assertTrue(first[2] != next[2]);
+        assertEquals(21.0, first[0], 0.001);
+        assertEquals(0.35, first[1], 0.001);
+        assertEquals(1.0, first[2], 0.001);
+    }
 }

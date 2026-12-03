@@ -13,13 +13,56 @@
 | `app/agents` | 8 个领域代理、路由和主图 |
 | `app/analysis` | 告警统计、图表和导出 |
 | `app/knowledge` | 知识库入库、检索和文件解析 |
-| `app/toolkits` | ToolNode 上的查询、分组、图和文件工具 |
+| `app/toolkits` | 查询、分组、图和文件。写文件走 ToolNode |
 | `app/chart.py` | ECharts option。领域代理的 `chart_file` 和工具包都用它 |
 | `app/portal.py` | 门户目录和 HTTP。领域代理、告警分析、知识库重建索引用它 |
 
 ## 编排
 
 对话先分流。问句是告警统计、图表或导出时，不进领域代理，改走告警分析。同一会话里接着改天数、改图或再导出，仍走这条。其余问题由 `route` 让模型只输出一个执行器 id，再进入对应节点。每个节点是 LangGraph 的 ReAct 代理。主图只有这一条 `route`。
+
+```mermaid
+flowchart TD
+    msg[用户消息] --> chat[app/chat ChatService]
+    chat --> who{固定执行器 id}
+    who -->|default 或普通对话| alarm{is_alarm_analysis}
+    alarm -->|是| lane[app/analysis]
+    lane --> page[告警分页]
+    page --> calc[分组与 ECharts]
+    calc --> file{要文件}
+    file -->|Excel PDF Word PPT PNG| tools[ToolNode]
+    tools --> blocks[写出 blocks]
+    file -->|否| blocks
+    blocks --> stop[结束]
+    subgraph main [主图]
+        startNode[START] --> route[route]
+        route --> device[device-agent]
+        route --> alarmAgent[alarm-agent]
+        route --> inspection[inspection-agent]
+        route --> scene[scene-agent]
+        route --> health[health-agent]
+        route --> dispatch[dispatch-agent]
+        route --> production[production-agent]
+        route --> knowledge[knowledge-agent]
+        device --> endNode[END]
+        alarmAgent --> endNode
+        inspection --> endNode
+        scene --> endNode
+        health --> endNode
+        dispatch --> endNode
+        production --> endNode
+        knowledge --> endNode
+    end
+    alarm -->|否| startNode
+    who -->|固定 id| device
+    who -->|固定 id| alarmAgent
+    who -->|固定 id| inspection
+    who -->|固定 id| scene
+    who -->|固定 id| health
+    who -->|固定 id| dispatch
+    who -->|固定 id| production
+    who -->|固定 id| knowledge
+```
 
 | 执行器 | 范围 |
 | --- | --- |
@@ -30,9 +73,9 @@
 | `health-agent` | 设备健康得分、健康等级和评分模板 |
 | `dispatch-agent` | 主生产计划、生产订单和生产流程 |
 | `production-agent` | 产线、工艺、原料、BOM 和工序仿真 |
-| `knowledge-agent` | 检索知识库；只有用户明确要求保存时才写入 |
+| `knowledge-agent` | 只检索知识库 |
 
-门户工具来自本目录 `portal-apis.tsv`，可用 `PORTAL_APIS_TSV` 换成别的文件。另外挂着汇总、巡检记录和知识库工具。汇总工具在 OpenAI 兼容接口里把名字中的点换成下划线（`device_data_summary`），说明文字不变。
+门户工具来自本目录 `portal-apis.tsv`，可用 `PORTAL_APIS_TSV` 换成别的文件。另外挂着汇总、巡检记录和知识库工具。汇总工具名用下划线，例如 `device_data_summary`。
 
 告警分析不进主图。它查门户告警分页，一页最多 50 行，数字只用这些行。只读 SQL 不参与。领域代理要图时调用 `chart_file`，回答末尾追加 `echarts` 代码块。告警分析把进度、说明、指标、表、图和文件放进 `blocks`，回答里同时写 `echarts` 和 `omes-blocks`。文件记入会话的 `file_object`，下载校验操作人。
 
@@ -46,15 +89,15 @@
 | `document` | Excel、PDF、Word、PPT 都在 ToolNode 上。告警分析提交调用，文件写入会话目录的 `files`，并记入 `file_object` |
 | `reader` | 按路径读 xlsx、pdf、docx。解析仍用知识库原来的函数。上传入库走 `read_file` |
 
-多轮带入模型的历史是最近 6 条，每条 1500 字。消息接近 4000 token 时，更早的一段由 `SummarizationMiddleware` 压成摘要，最近 4 条保持原文。请求带 `num_ctx: 16384`。思考内容不回灌到下一轮。流式事件名是 `session`、`status`、`thought`、`answer`、`final`、`done`，失败时是 `error`。路由过程不推给浏览器。
+多轮带入模型的历史是最近 6 条，每条 1500 字。消息接近 4000 token 时，更早的一段由 `SummarizationMiddleware` 压成摘要，最近 4 条保持原文。请求带 `num_ctx: 16384`。思考内容不回灌到下一轮。流式事件名是 `session`、`status`、`thought`、`answer`、`final`、`done`，失败时是 `error`。路由时的思考走 `thought`，不单独推执行器 id。
 
-管理端聊天窗走 CopilotKit。浏览器访问 `/inspection/ai/copilotkit`，仍由网关转到本服务。`default` 沿用上面的路由；其余执行器 id 固定进入对应节点。会话 id 与原来的 `sessionId` 是同一条记录。
+管理端聊天窗走 CopilotKit。浏览器访问 `/inspection/ai/copilotkit`，仍由网关转到本服务。`default` 仍走上面的分流；其余执行器 id 跳过 route，直接进入对应节点。会话 id 与原来的 `sessionId` 是同一条记录。
 
 ## 状态与配置
 
 会话标题和操作人写在本目录 `data/sessions.db`。对话内容用 LangGraph 的 `PostgresSaver`，一个会话一条线程。连接读仓库 `config/ai.properties` 里的 `db_host`、`db_schema`、`db_username`、`db_password`，和其它模块同一个库。
 
-知识库向量默认在 Qdrant 集合 `omes_inspection_kb_langgraph`，读写用 LangChain 的 `QdrantVectorStore`。文档列表只留在当前进程，重启后列表为空，向量还在。更早直接写入的向量是扁平 payload，需要重新入库才能被检索到。
+知识库向量默认在 Qdrant 集合 `omes_inspection_kb_langgraph`，读写用 LangChain 的 `QdrantVectorStore`。文档列表在同一份 `data/sessions.db` 的 `knowledge_doc`，重启后还在。更早直接写入的向量是扁平 payload，需要重新入库才能被检索到。
 
 | 变量 | 用途 | 未设置时 |
 | --- | --- | --- |

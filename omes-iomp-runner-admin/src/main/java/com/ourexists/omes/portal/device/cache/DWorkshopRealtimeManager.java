@@ -355,7 +355,6 @@ public class DWorkshopRealtimeManager implements WorkshopRealtimeManager {
                 redisTemplate,
                 keys,
                 rt,
-                WorkshopRealtimeRedisLua.CACHE_TTL_SECONDS,
                 rt.getId(),
                 flags.toString());
     }

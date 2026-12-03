@@ -20,6 +20,7 @@ import java.time.ZoneOffset;
 
 /**
  * 每轮按 MOCK0001 起发布 count 台设备。约一成停机，其余运行。
+ * 温度、压力、液位按轮次步进，避免和发布周期取模后停在同一个值。
  */
 @Component
 public class MockMqttPublisher implements ApplicationRunner {
@@ -113,18 +114,25 @@ public class MockMqttPublisher implements ApplicationRunner {
         long start = System.currentTimeMillis();
         for (int i = 1; i <= count; i++) {
             int run = i % 10 == 0 ? 0 : 1;
-            double temp = 20 + (i % 25) + (round % 5);
-            double pressure = Math.round((0.30 + (i % 7) * 0.05) * 100) / 100.0;
-            double level = Math.round((0.8 + (i % 9) * 0.2 + (round % 3) * 0.1) * 10) / 10.0;
+            int step = round / Math.max(periodSeconds, 1);
+            double[] point = point(i, step);
             String time = OffsetDateTime.now(ZONE).toString();
             byte[] body = MockEquipPayload.json(
-                    MockEquipContract.deviceCode(i), time, run, temp, pressure, level)
+                    MockEquipContract.deviceCode(i), time, run, point[0], point[1], point[2])
                     .getBytes(StandardCharsets.UTF_8);
             MqttMessage message = new MqttMessage(body);
             message.setQos(0);
             client.publish(topic, message);
         }
         log.info("mock mqtt published {} devices in {} ms", count, System.currentTimeMillis() - start);
+    }
+
+    /** 下标 0/1/2 为温度、压力、液位。相邻 step 三个值都变。 */
+    static double[] point(int index1, int step) {
+        double temp = 20 + (index1 % 25) + (step % 8);
+        double pressure = Math.round((0.30 + (index1 % 7) * 0.05 + (step % 6) * 0.02) * 100) / 100.0;
+        double level = Math.round((0.8 + (index1 % 9) * 0.2 + (step % 5) * 0.1) * 10) / 10.0;
+        return new double[]{temp, pressure, level};
     }
 
     private static void close(MqttClient client) {
