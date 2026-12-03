@@ -104,7 +104,9 @@ public class EquipRealtimeQueryService {
         return switch (branch) {
             case EXACT_SELF_CODE -> pageExact(scope, stateKey, page, pageSize);
             case MEMBER_IN -> pageByMembers(scope, tenantId, stateKey, page, pageSize);
-            case SCAN -> pageByScan(scope, tenantId, stateKey, page, pageSize);
+            case SCAN -> canUseRedisCount(scope)
+                    ? pageByIndex(scope, tenantId, stateKey, page, pageSize)
+                    : pageByScan(scope, stateKey, page, pageSize);
         };
     }
 
@@ -477,21 +479,49 @@ public class EquipRealtimeQueryService {
         return new RealtimePage(present(mpPage.getRecords()), sat(total), page, pageSize, true);
     }
 
-    private RealtimePage pageByScan(Scope scope, String tenantId, String stateKey, int page, int pageSize) {
+    /** 大状态集按索引取当前页。扫描停在 5000 行，深页是空的。索引有、库里没有的编号会让该页少几条。 */
+    private RealtimePage pageByIndex(Scope scope, String tenantId, String stateKey, int page, int pageSize) {
+        List<String> keys = intersectKeys(tenantId, stateKey, scope);
+        long total = cardOf(keys);
+        long start = ((long) page - 1) * pageSize;
+        if (start >= total) {
+            return new RealtimePage(List.of(), sat(total), page, pageSize, true);
+        }
+        List<String> codes = EquipRealtimeRedisLua.sliceDesc(stringRedisTemplate, keys, start, pageSize);
+        if (codes.isEmpty()) {
+            return new RealtimePage(List.of(), sat(total), page, pageSize, true);
+        }
+        EquipRealtimeScopeQuery sql = scope.toSql();
+        sql.setSelfCodes(codes);
+        List<Equip> rows = equipService.pageRealtimeScope(sql, 1, codes.size(), false).getRecords();
+        Map<String, Equip> byCode = new HashMap<>();
+        if (rows != null) {
+            for (Equip row : rows) {
+                if (row != null && StringUtils.hasText(row.getSelfCode())) {
+                    byCode.put(row.getSelfCode(), row);
+                }
+            }
+        }
+        List<Equip> ordered = new ArrayList<>(codes.size());
+        for (String code : codes) {
+            Equip row = byCode.get(code);
+            if (row != null) {
+                ordered.add(row);
+            }
+        }
+        return new RealtimePage(present(ordered), sat(total), page, pageSize, true);
+    }
+
+    private RealtimePage pageByScan(Scope scope, String stateKey, int page, int pageSize) {
+        long structural = structuralCount(scope, true);
         long total;
         boolean exact;
-        if (canUseRedisCount(scope)) {
-            total = cardOf(intersectKeys(tenantId, stateKey, scope));
+        if (structural <= EquipRealtimeIndexRules.MEMBER_IN_LIMIT) {
+            total = countMembers(stateKey, equipService.listRealtimeSelfCodes(scope.toSql(), EquipRealtimeIndexRules.MEMBER_IN_LIMIT));
             exact = true;
         } else {
-            long structural = structuralCount(scope, true);
-            if (structural <= EquipRealtimeIndexRules.MEMBER_IN_LIMIT) {
-                total = countMembers(stateKey, equipService.listRealtimeSelfCodes(scope.toSql(), EquipRealtimeIndexRules.MEMBER_IN_LIMIT));
-                exact = true;
-            } else {
-                total = structural;
-                exact = false;
-            }
+            total = structural;
+            exact = false;
         }
         int skip = (page - 1) * pageSize;
         int need = skip + pageSize;

@@ -25,6 +25,7 @@ public final class EquipRealtimeRedisLua {
     private static final DefaultRedisScript<Long> STRUCTURE_SCRIPT = new DefaultRedisScript<>();
     private static final DefaultRedisScript<Long> INTERCARD_SCRIPT = new DefaultRedisScript<>();
     private static final DefaultRedisScript<String> SUM_INTERCARD_SCRIPT = new DefaultRedisScript<>();
+    private static final DefaultRedisScript<List> SLICE_SCRIPT = new DefaultRedisScript<>();
 
     static {
         UPSERT_SCRIPT.setScriptText("""
@@ -153,6 +154,62 @@ public final class EquipRealtimeRedisLua {
                 return o .. ',' .. r .. ',' .. a
                 """);
         SUM_INTERCARD_SCRIPT.setResultType(String.class);
+        // 分数从高到低取一页交集。单键直接取；多键顺着最小的集合滤。
+        // shortcut: 多键深页要数过 offset 个命中，单页要跳过几十万再改成交集缓存。
+        SLICE_SCRIPT.setScriptText("""
+                local offset = tonumber(ARGV[1])
+                local count = tonumber(ARGV[2])
+                if offset == nil or offset < 0 then
+                  offset = 0
+                end
+                if count == nil or count < 1 then
+                  return {}
+                end
+                if #KEYS == 1 then
+                  return redis.call('ZREVRANGE', KEYS[1], offset, offset + count - 1)
+                end
+                local smallest = 1
+                local smallestCard = redis.call('ZCARD', KEYS[1])
+                for i = 2, #KEYS do
+                  local card = redis.call('ZCARD', KEYS[i])
+                  if card < smallestCard then
+                    smallest = i
+                    smallestCard = card
+                  end
+                end
+                local out = {}
+                local matched = 0
+                local step = 500
+                local rank = 0
+                while rank < smallestCard and #out < count do
+                  local batchEnd = math.min(rank + step - 1, smallestCard - 1)
+                  local members = redis.call('ZREVRANGE', KEYS[smallest], rank, batchEnd)
+                  if #members == 0 then
+                    break
+                  end
+                  for i = 1, #members do
+                    local ok = true
+                    for k = 1, #KEYS do
+                      if k ~= smallest and not redis.call('ZSCORE', KEYS[k], members[i]) then
+                        ok = false
+                        break
+                      end
+                    end
+                    if ok then
+                      if matched >= offset then
+                        out[#out + 1] = members[i]
+                        if #out >= count then
+                          return out
+                        end
+                      end
+                      matched = matched + 1
+                    end
+                  end
+                  rank = batchEnd + 1
+                end
+                return out
+                """);
+        SLICE_SCRIPT.setResultType(List.class);
     }
 
     private EquipRealtimeRedisLua() {
@@ -305,6 +362,26 @@ public final class EquipRealtimeRedisLua {
             return redisTemplate.opsForZSet().zCard(keys.get(0));
         }
         return redisTemplate.execute(INTERCARD_SCRIPT, keys);
+    }
+
+    /** 状态索引按分数从高到低的一页成员。分数 0 仍算在集里。 */
+    public static List<String> sliceDesc(StringRedisTemplate redisTemplate, List<String> keys, long offset, int count) {
+        if (keys == null || keys.isEmpty() || count < 1 || offset < 0) {
+            return List.of();
+        }
+        Object raw = redisTemplate.execute(SLICE_SCRIPT, keys, Long.toString(offset), Integer.toString(count));
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
+        }
+        List<String> codes = new java.util.ArrayList<>(list.size());
+        for (Object item : list) {
+            if (item instanceof byte[] bytes) {
+                codes.add(new String(bytes, StandardCharsets.UTF_8));
+            } else if (item != null) {
+                codes.add(item.toString());
+            }
+        }
+        return codes;
     }
 
     private static byte[] serializePayload(RedisTemplate<String, Object> redisTemplate, Object payload) {
