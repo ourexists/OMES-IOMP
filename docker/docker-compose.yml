@@ -109,9 +109,6 @@ services:
     image: omes-ai:${OMES_IMAGE_TAG:-latest}
     container_name: omes-ai
     restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
     environment:
       TZ: Asia/Shanghai
       DB_HOST: postgres:5432
