@@ -1,4 +1,4 @@
-# OMES stack: postgres / redis / rabbitmq (+ admin / sas / web via profile "app")
+# OMES stack: postgres / redis / rabbitmq / qdrant (+ admin / ai / sas / web via profile "app")
 # .\docker.ps1 | ./docker.sh   →  build | up [infra] | down
 
 name: omes
@@ -79,6 +79,18 @@ services:
     networks:
       - omes-net
 
+  qdrant:
+    image: qdrant/qdrant:v1.20.2
+    container_name: omes-qdrant
+    restart: unless-stopped
+    ports:
+      - "${QDRANT_HTTP_PORT:-6333}:6333"
+      - "${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - omes-qdrant-data:/qdrant/storage
+    networks:
+      - omes-net
+
   admin:
     build:
       context: ..
@@ -99,6 +111,40 @@ services:
     profiles:
       - app
 
+  ai:
+    build:
+      context: ..
+      dockerfile: docker/ai/Dockerfile
+    image: omes-ai:${OMES_IMAGE_TAG:-latest}
+    container_name: omes-ai
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    environment:
+      TZ: Asia/Shanghai
+      DB_HOST: postgres:5432
+      AI_PORTAL_BASE_URL: http://admin:10010
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+    ports:
+      - "${AI_PORT:-10012}:10012"
+    volumes:
+      - ../config:/config:ro
+      - omes-ai-data:/app/data
+    models:
+      chat:
+        endpoint_var: SPRING_AI_OPENAI_BASE_URL
+        model_var: SPRING_AI_OPENAI_CHAT_MODEL
+      embed:
+        model_var: SPRING_AI_OPENAI_EMBEDDING_MODEL
+    networks:
+      - omes-net
+    profiles:
+      - app
+
   sas:
     build:
       context: ..
@@ -109,9 +155,12 @@ services:
     depends_on:
       admin:
         condition: service_healthy
+      ai:
+        condition: service_healthy
     environment:
       TZ: Asia/Shanghai
       JAVA_OPTS: ${SAS_JAVA_OPTS:--Xms256m -Xmx512m}
+      OMES_AI_URL: http://ai:10012
     ports:
       - "${SAS_PORT:-9400}:9400"
     volumes:
@@ -149,5 +198,14 @@ volumes:
   omes-pg-data:
   omes-redis-data:
   omes-rabbitmq-data:
+  omes-qdrant-data:
   omes-admin-log:
   omes-sas-log:
+  omes-ai-data:
+
+models:
+  chat:
+    model: ${DMR_CHAT_MODEL:-ai/qwen3}
+    context_size: 16384
+  embed:
+    model: ${DMR_EMBED_MODEL:-ai/granite-embedding-multilingual}

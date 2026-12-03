@@ -116,16 +116,47 @@ def parse_agent_id(text: str | None, ids: list[str] | None = None) -> str:
 
 
 def choose_agent(model, messages, specs=SPECS) -> str:
+    selected = None
+    for kind, payload in iter_choice(model, messages, specs):
+        if kind == "selected":
+            selected = payload
+    if not selected:
+        raise BusinessError("没有返回结果")
+    return selected
+
+
+def iter_choice(model, messages, specs=SPECS):
+    """Stream the router. Thinking is yielded as it arrives; the id is the last event."""
     catalog = "\n".join(f"- {spec.agent_id}: {spec.description}" for spec in specs)
     system = "按用户问题选择一个执行器。只输出执行器 id，不要解释。\n" + catalog
-    response = model.invoke([SystemMessage(content=system), *messages])
-    text, _ = message_parts(response)
-    if not text:
-        text = str(getattr(response, "content", "") or "")
+    speech = LiveSpeech()
+    shown = ""
+    for chunk in _model_chunks(model, [SystemMessage(content=system), *messages]):
+        text, reasoning = message_parts(chunk)
+        speech.push_reasoning(reasoning)
+        speech.push_text(text)
+        thought = hide_thinker_names(speech.thought)
+        if thought and thought != shown:
+            shown = thought
+            yield ("thought", thought)
+    ids = [spec.agent_id for spec in specs]
+    raw = speech.text_raw
     try:
-        return parse_agent_id(text, [spec.agent_id for spec in specs])
-    except BusinessError as ex:
-        raise BusinessError("执行失败: " + hide_thinker_names(str(ex))) from ex
+        selected = parse_agent_id(speech.answer.strip() or raw, ids)
+    except BusinessError:
+        try:
+            selected = parse_agent_id(raw, ids)
+        except BusinessError as ex:
+            raise BusinessError("执行失败: " + hide_thinker_names(str(ex))) from ex
+    yield ("selected", selected)
+
+
+def _model_chunks(model, messages):
+    stream = getattr(model, "stream", None)
+    if not callable(stream):
+        yield model.invoke(messages)
+        return
+    yield from stream(messages)
 
 
 def _tool_failure(exc, _request) -> str:
@@ -181,13 +212,19 @@ class Orchestrator:
         return Outcome(state.get("selected") or "", state.get("thought") or "", state.get("answer") or "")
 
     def events(self, messages, selected: str | None = None):
+        router_thought = ""
         if not selected:
-            selected = choose_agent(self.model, messages)
+            for kind, payload in iter_choice(self.model, messages):
+                if kind == "selected":
+                    selected = payload
+                elif kind == "thought":
+                    router_thought = payload
+                    yield ("thought", payload)
         elif selected not in self.agents:
             raise BusinessError("没有返回结果")
         agent = self.agents[selected]
         speech = LiveSpeech()
-        shown = ["", ""]
+        shown = [router_thought, ""]
         tool_sent = False
         try:
             stream = agent.stream({"messages": list(messages)}, stream_mode="messages")
@@ -204,7 +241,10 @@ class Orchestrator:
                 text, reasoning = message_parts(message)
                 speech.push_reasoning(reasoning)
                 speech.push_text(text)
-                thought = thought_beside(hide_thinker_names(speech.thought), hide_thinker_names(speech.answer))
+                thought = _with_router(
+                    router_thought,
+                    thought_beside(hide_thinker_names(speech.thought), hide_thinker_names(speech.answer)),
+                )
                 answer = hide_thinker_names(speech.answer)
                 if thought != shown[0]:
                     shown[0] = thought
@@ -219,7 +259,7 @@ class Orchestrator:
         except Exception as ex:
             raise BusinessError("执行失败: " + hide_thinker_names(str(ex))) from ex
         answer = hide_thinker_names(speech.answer)
-        thought = thought_beside(hide_thinker_names(speech.thought), answer)
+        thought = _with_router(router_thought, thought_beside(hide_thinker_names(speech.thought), answer))
         yield ("outcome", Outcome(selected, thought, answer))
 
 
@@ -253,6 +293,14 @@ def _compile(orchestrator: "Orchestrator"):
     for agent_id in orchestrator.agents:
         graph.add_edge(agent_id, END)
     return graph.compile()
+
+
+def _with_router(router_thought: str, thought: str) -> str:
+    if not router_thought:
+        return thought
+    if not thought or thought.startswith(router_thought):
+        return router_thought if not thought else thought
+    return router_thought + "\n\n" + thought
 
 
 def _single_shot(agent, messages):

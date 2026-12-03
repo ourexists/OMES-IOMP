@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TSV = ROOT / "portal-apis.tsv"
-SHARED_DB = ROOT.parent / "config" / "config.properties"
+SHARED_DB = ROOT.parent / "config" / "ai.properties"
 
 
 def ollama_host(base_url: str) -> str | None:

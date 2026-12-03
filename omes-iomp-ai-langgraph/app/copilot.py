@@ -49,15 +49,17 @@ def register_copilot(app, chat, stream, bound) -> None:
             return {"stopped": True}
 
     @app.get(PREFIX + "/threads", tags=["CopilotKit"], summary="当前操作人的会话")
-    def threads(request: Request):
+    def threads(request: Request, includeArchived: bool = False, agentId: str | None = None):
         with bound(request):
+            if agentId and agentId != DEFAULT_AGENT:
+                return {"threads": []}
             rows = []
-            for item in chat.sessions_of_operator():
+            for item in chat.sessions_of_operator(include_archived=includeArchived):
                 rows.append({
                     "id": item.get("sessionId"),
                     "agentId": DEFAULT_AGENT,
                     "name": item.get("title") or "新对话",
-                    "archived": False,
+                    "archived": bool(item.get("archived")),
                     "createdAt": item.get("createdAt"),
                     "updatedAt": item.get("updatedAt"),
                 })
@@ -79,18 +81,39 @@ def register_copilot(app, chat, stream, bound) -> None:
             _visible(chat, thread_id)
             return {"state": {}}
 
-    @app.patch(PREFIX + "/threads/{thread_id}", tags=["CopilotKit"], summary="重命名会话")
+    @app.patch(PREFIX + "/threads/{thread_id}", tags=["CopilotKit"], summary="重命名或恢复会话")
     async def rename_thread(thread_id: str, request: Request):
         body = await request.json()
         with bound(request):
-            name = str((body or {}).get("name") or "").strip()
-            if not name:
-                return JSONResponse(status_code=400, content={"error": "name required"})
-            session = chat.sessions.get_session(thread_id)
-            if session is None or session.get("operatorId") != current_operator():
+            if not _owns(chat, thread_id):
                 return JSONResponse(status_code=404, content={"error": "Thread not found"})
-            chat.sessions.update_title(thread_id, name)
+            payload = body or {}
+            changed = False
+            name = None
+            if "name" in payload:
+                name = str(payload.get("name") or "").strip()
+                if not name:
+                    return JSONResponse(status_code=400, content={"error": "name required"})
+                chat.sessions.update_title(thread_id, name)
+                changed = True
+            if payload.get("archived") is False:
+                chat.sessions.set_archived(thread_id, False)
+                changed = True
+            if not changed:
+                return JSONResponse(status_code=400, content={"error": "name required"})
+            if name is None:
+                session = chat.sessions.get_session(thread_id)
+                name = (session or {}).get("title")
             return {"id": thread_id, "name": name}
+
+    @app.post(PREFIX + "/threads/{thread_id}/archive", tags=["CopilotKit"], summary="归档会话")
+    async def archive_thread(thread_id: str, request: Request):
+        await request.body()
+        with bound(request):
+            if not _owns(chat, thread_id):
+                return JSONResponse(status_code=404, content={"error": "Thread not found"})
+            chat.sessions.set_archived(thread_id, True)
+            return Response(status_code=204)
 
     @app.delete(PREFIX + "/threads/{thread_id}", tags=["CopilotKit"], summary="删除会话")
     def delete_thread(thread_id: str, request: Request):
@@ -173,13 +196,22 @@ def _run(chat, agent_id: str, body: dict):
         stop = _begin(thread_id)
         chat.sessions.ensure_session(thread_id, "新对话", current_operator())
         selected = None if agent_id == DEFAULT_AGENT else agent_id
+        request_body = {"message": text, "sessionId": thread_id}
+        if ((body or {}).get("forwardedProps") or {}).get("regenerate") is True:
+            request_body["regenerate"] = True
         sent_answer = ""
         sent_thought = ""
-        for kind, payload in chat.iterate({"message": text, "sessionId": thread_id}, selected):
+        cancelled = False
+        finished = False
+        for kind, payload in chat.iterate(request_body, selected):
             if stop.is_set():
-                # shortcut: 停在下一次事件，未完成的回答不入库，刷新后以会话记录为准
+                # shortcut: 停在下一次事件。未走到 final 时回答不入库，刷新后以会话记录为准
+                cancelled = True
                 break
-            if kind == "thought":
+            if kind == "status" and payload in ("thinking", "tool") and not thought_open and not text_open:
+                thought_open = True
+                yield _event({"type": "REASONING_MESSAGE_START", "messageId": thought_id, "role": "reasoning"})
+            elif kind == "thought":
                 sent_thought, delta = _grow(sent_thought, str(payload or ""))
                 if not delta:
                     continue
@@ -188,6 +220,8 @@ def _run(chat, agent_id: str, body: dict):
                     yield _event({"type": "REASONING_MESSAGE_START", "messageId": thought_id, "role": "reasoning"})
                 yield _event({"type": "REASONING_MESSAGE_CONTENT", "messageId": thought_id, "delta": delta})
             elif kind in ("answer", "final"):
+                if kind == "final":
+                    finished = True
                 if thought_open:
                     thought_open = False
                     yield _event({"type": "REASONING_MESSAGE_END", "messageId": thought_id})
@@ -199,11 +233,16 @@ def _run(chat, agent_id: str, body: dict):
                     text_open = True
                     yield _event({"type": "TEXT_MESSAGE_START", "messageId": text_id, "role": "assistant"})
                 yield _event({"type": "TEXT_MESSAGE_CONTENT", "messageId": text_id, "delta": delta})
+        if not finished and stop is not None and stop.is_set():
+            cancelled = True
         if thought_open:
             yield _event({"type": "REASONING_MESSAGE_END", "messageId": thought_id})
         if text_open:
             yield _event({"type": "TEXT_MESSAGE_END", "messageId": text_id})
-        yield _event({"type": "RUN_FINISHED", "threadId": thread_id, "runId": run_id})
+        finished_event = {"type": "RUN_FINISHED", "threadId": thread_id, "runId": run_id}
+        if cancelled:
+            finished_event["outcome"] = {"type": "cancelled"}
+        yield _event(finished_event)
     except BusinessError as ex:
         if thought_open:
             yield _event({"type": "REASONING_MESSAGE_END", "messageId": thought_id})
@@ -242,6 +281,8 @@ def _visible(chat, thread_id: str) -> list[dict]:
             mapped = "user"
         elif role == "assistant-final":
             mapped = "assistant"
+        elif role == "assistant-thought":
+            mapped = "reasoning"
         else:
             continue
         content = str(item.get("content") or "").strip()
@@ -251,8 +292,13 @@ def _visible(chat, thread_id: str) -> list[dict]:
     return messages
 
 
+def _owns(chat, thread_id: str) -> bool:
+    session = chat.sessions.get_session(thread_id)
+    return session is not None and session.get("operatorId") == current_operator()
+
+
 def _last_user_text(body: dict | None) -> str:
-    # shortcut: 服务端自己保存历史，这里只送最后一条用户消息。重新生成会再记一条相同提问。
+    # shortcut: 服务端自己保存历史，这里只送最后一条用户消息。重新生成带 regenerate，替换上一轮回答。
     messages = (body or {}).get("messages") or []
     for message in reversed(messages):
         if not isinstance(message, dict) or message.get("role") != "user":

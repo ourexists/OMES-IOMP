@@ -11,10 +11,58 @@ export interface AiSession {
   operatorId?: string
   createdAt?: string
   updatedAt?: string
+  archived?: boolean
 }
 
 export function fetchAiSessions() {
   return get<AiSession[]>('/inspection/ai/agent/multi-chat/session/list')
+}
+
+export async function fetchCopilotThreads(includeArchived = false) {
+  const params = new URLSearchParams({ agentId: 'default' })
+  if (includeArchived) params.set('includeArchived', 'true')
+  const response = await fetch(`${copilotRuntimeUrl()}/threads?${params}`, {
+    headers: aiRequestHeaders(),
+  })
+  if (!response.ok) {
+    throw new Error(`list threads failed: ${response.status}`)
+  }
+  const data = await response.json()
+  const threads = Array.isArray(data?.threads) ? data.threads : []
+  return threads.map((item: { id: string; name?: string; createdAt?: string; updatedAt?: string; archived?: boolean }) => ({
+    sessionId: item.id,
+    title: item.name || '',
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    archived: !!item.archived,
+  })) as AiSession[]
+}
+
+async function mutateThread(sessionId: string, method: string, path: string, body: Record<string, unknown>) {
+  const response = await fetch(`${copilotRuntimeUrl()}${path}`, {
+    method,
+    headers: aiRequestHeaders(),
+    body: JSON.stringify({ agentId: 'default', ...body }),
+  })
+  if (!response.ok) {
+    throw new Error(`${method} ${path} failed: ${response.status}`)
+  }
+}
+
+export function deleteAiSession(sessionId: string) {
+  return mutateThread(sessionId, 'DELETE', `/threads/${encodeURIComponent(sessionId)}`, {})
+}
+
+export function renameAiSession(sessionId: string, name: string) {
+  return mutateThread(sessionId, 'PATCH', `/threads/${encodeURIComponent(sessionId)}`, { name })
+}
+
+export function archiveAiSession(sessionId: string) {
+  return mutateThread(sessionId, 'POST', `/threads/${encodeURIComponent(sessionId)}/archive`, {})
+}
+
+export function unarchiveAiSession(sessionId: string) {
+  return mutateThread(sessionId, 'PATCH', `/threads/${encodeURIComponent(sessionId)}`, { archived: false })
 }
 
 export function aiRequestHeaders(): Record<string, string> {

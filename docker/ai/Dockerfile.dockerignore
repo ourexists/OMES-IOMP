@@ -1,0 +1,8 @@
+**
+!omes-iomp-ai-langgraph/
+!omes-iomp-ai-langgraph/requirements.txt
+!omes-iomp-ai-langgraph/portal-apis.tsv
+!omes-iomp-ai-langgraph/app/
+!omes-iomp-ai-langgraph/app/**
+**/__pycache__/
+**/*.pyc

@@ -1,6 +1,6 @@
 # omes-iomp-ai-langgraph
 
-巡检对话和知识库服务，用 Python 和 LangGraph 编排。浏览器经 SAS 访问 `/inspection/ai/**`，网关默认转到 `http://127.0.0.1:10012`（`OMES_AI_URL`）。管理端菜单是「AI对话」和「AI知识库」。本模块不进 Maven。
+巡检对话和知识库服务，用 Python 和 LangGraph 编排。浏览器经 SAS 访问 `/inspection/ai/**`，网关默认转到 `http://127.0.0.1:10012`（`OMES_AI_URL`）。管理端菜单是「AI助手」和「AI知识库」。本模块不进 Maven。
 
 接口文档在 http://127.0.0.1:10012/docs 。分组为对话编排和知识库，外层是 `code`、`msg`、`data`。
 
@@ -28,7 +28,7 @@
 
 ## 状态与配置
 
-会话标题和操作人写在本目录 `data/sessions.db`。对话内容用 LangGraph 的 `PostgresSaver`，一个会话一条线程。连接读仓库 `config/config.properties` 里的 `db_host`、`db_schema`、`db_username`、`db_password`，和其它模块同一个库。
+会话标题和操作人写在本目录 `data/sessions.db`。对话内容用 LangGraph 的 `PostgresSaver`，一个会话一条线程。连接读仓库 `config/ai.properties` 里的 `db_host`、`db_schema`、`db_username`、`db_password`，和其它模块同一个库。
 
 知识库向量默认在 Qdrant 集合 `omes_inspection_kb_langgraph`，读写用 LangChain 的 `QdrantVectorStore`。文档列表只留在当前进程，重启后列表为空，向量还在。更早直接写入的向量是扁平 payload，需要重新入库才能被检索到。
 
@@ -42,6 +42,10 @@
 | `PORTAL_APIS_TSV` | 门户接口目录 | 本目录 `portal-apis.tsv` |
 | `OMES_INTERNAL_SERVICE_KEY` | 与 SAS、Admin 一致的内部密钥 | 与网关默认值相同 |
 | `QDRANT_HOST`、`QDRANT_PORT`、`QDRANT_COLLECTION` | 向量库 | `localhost:6333`，集合见上 |
+
+## Docker
+
+镜像是 [docker/ai/Dockerfile](../docker/ai/Dockerfile)。`.\docker\docker.ps1 up` 会带上本服务、Qdrant，以及 Compose 里的对话模型和向量模型。容器内数据库主机是 `postgres:5432`，门户是 `http://admin:10010`，向量库是 `qdrant:6333`。账号口令仍读仓库 `config/ai.properties`。SAS 在 Compose 里把 `OMES_AI_URL` 设为 `http://ai:10012`。单独构建和模型名称见 [docker 部署模块](../docker/README.md)。
 
 ## 启动
 

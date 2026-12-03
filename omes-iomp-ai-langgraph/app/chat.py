@@ -50,10 +50,12 @@ class ChatService:
 
     def iterate(self, body: dict | None, selected: str | None = None):
         turn = self.prepare(body)
+        replace = bool((body or {}).get("regenerate")) and self._matches_last_user(turn)
         yield ("session", turn["sessionId"])
         yield ("status", "thinking")
-        history = self._history(turn["sessionId"])
-        history.append(HumanMessage(content=turn["message"]))
+        history = self._history(turn["sessionId"], drop_last_answer=replace)
+        if not replace:
+            history.append(HumanMessage(content=turn["message"]))
         outcome = None
         source = self.orchestrator.events(history, selected) if selected else self.orchestrator.events(history)
         for kind, payload in source:
@@ -63,7 +65,7 @@ class ChatService:
                 yield (kind, payload)
         if outcome is None:
             raise BusinessError("没有返回结果")
-        yield ("final", self.finish(turn, outcome))
+        yield ("final", self.finish(turn, outcome, replace=replace))
 
     def config(self) -> dict:
         return {
@@ -78,8 +80,8 @@ class ChatService:
         operator = current_operator()
         return self.sessions.create_session(actual, operator)
 
-    def sessions_of_operator(self) -> list[dict]:
-        return self.sessions.list_sessions(current_operator())
+    def sessions_of_operator(self, include_archived: bool = False) -> list[dict]:
+        return self.sessions.list_sessions(current_operator(), include_archived=include_archived)
 
     def messages(self, session_id: str | None) -> list[dict]:
         if not session_id or not session_id.strip():
@@ -120,7 +122,7 @@ class ChatService:
         self._auto_title(session_id, message)
         return {"sessionId": session_id, "message": message}
 
-    def finish(self, turn: dict, outcome) -> dict:
+    def finish(self, turn: dict, outcome, replace: bool = False) -> dict:
         thought = outcome.thought or ""
         selected = outcome.selected_agent_id or ""
         used = [item for item in selected.split(",") if item] if selected else []
@@ -130,16 +132,36 @@ class ChatService:
             "usedAgents": used,
             "sessionId": turn["sessionId"],
         }
-        stamped = [_stamped(HumanMessage(content=turn["message"]), "user")]
+        stamped = []
+        if not replace:
+            stamped.append(_stamped(HumanMessage(content=turn["message"]), "user"))
         if thought.strip():
             stamped.append(_stamped(AIMessage(content=thought), "assistant-thought"))
         stamped.append(_stamped(AIMessage(content=response["finalAnswer"]), "assistant-final"))
-        self.memory.append(turn["sessionId"], stamped)
+        if replace:
+            self.memory.replace_after_last_user(turn["sessionId"], stamped)
+        else:
+            self.memory.append(turn["sessionId"], stamped)
         self.sessions.touch(turn["sessionId"])
         return response
 
-    def _history(self, session_id: str):
+    def _matches_last_user(self, turn: dict) -> bool:
+        last_user = ""
+        answered = False
+        for row in self.memory.views(turn["sessionId"]):
+            role = row.get("role")
+            if role == "user":
+                last_user = (row.get("content") or "").strip()
+                answered = False
+            elif role == "assistant-final" and (row.get("content") or "").strip():
+                answered = True
+        return answered and last_user == turn["message"]
+
+    def _history(self, session_id: str, drop_last_answer: bool = False):
         rows = [_clipped(row) for row in self.memory.views(session_id)]
+        if drop_last_answer:
+            while rows and rows[-1].get("role") != "user":
+                rows.pop()
         return trim_messages(
             to_history(rows),
             max_tokens=self.settings.memory_window_messages,

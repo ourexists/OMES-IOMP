@@ -30,8 +30,8 @@ try {
 $WebRoot = Join-Path $Root "omes-iomp-web-admin"
 
 if (-not (Test-Path ".env")) {
-    Copy-Item (Join-Path $DeployRoot ".env.example") ".env"
-    Write-Host "Created .env from .env.example"
+    Copy-Item (Join-Path $DeployRoot ".env") ".env"
+    Write-Host "Created .env from docker/.env"
 }
 
 function Invoke-Compose {
@@ -41,7 +41,7 @@ function Invoke-Compose {
 
 switch ($Command) {
     "build" {
-        foreach ($f in @("config\admin.properties", "config\sas.properties", "config\era-token.yml")) {
+        foreach ($f in @("config\admin.properties", "config\sas.properties", "config\ai.properties", "config\era-token.yml")) {
             if (-not (Test-Path $f)) { throw "Missing $f (copy from *.example if needed)" }
         }
         if (-not $SkipMaven) {
@@ -85,8 +85,8 @@ switch ($Command) {
             Invoke-Compose --profile app up -d
         }
         Invoke-Compose ps
-        Write-Host "Web :8080 | SAS :9400 | Admin :10010 | RabbitMQ mgmt :15672 | Model Runner :12434"
-        Write-Host "Models: .\docker\pull-models.ps1"
+        Write-Host "Web :8080 | SAS :9400 | Admin :10010 | AI :10012 | Qdrant :6333 | RabbitMQ mgmt :15672"
+        Write-Host "Models come up with the app profile. Pull ahead: .\docker\pull-models.ps1"
     }
     "down" {
         Invoke-Compose --profile app down

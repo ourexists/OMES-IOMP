@@ -6,7 +6,7 @@ ROOT="$(cd "$DEPLOY_ROOT/.." && pwd)"
 cd "$ROOT"
 WEB_ROOT="$ROOT/omes-iomp-web-admin"
 
-[[ -f .env ]] || { cp "$DEPLOY_ROOT/.env.example" .env; echo "Created .env from .env.example"; }
+[[ -f .env ]] || { cp "$DEPLOY_ROOT/.env" .env; echo "Created .env from docker/.env"; }
 
 compose() { docker compose --env-file "$ROOT/.env" -f "$DEPLOY_ROOT/docker-compose.yml" "$@"; }
 
@@ -15,8 +15,8 @@ shift || true
 
 case "$cmd" in
   build)
-    [[ -f config/admin.properties && -f config/sas.properties && -f config/era-token.yml ]] || {
-      echo "Missing config/admin.properties, config/sas.properties or config/era-token.yml (copy from *.example if needed)"
+    [[ -f config/admin.properties && -f config/sas.properties && -f config/ai.properties && -f config/era-token.yml ]] || {
+      echo "Missing config/admin.properties, config/sas.properties, config/ai.properties or config/era-token.yml (copy from *.example if needed)"
       exit 1
     }
     if [[ "${SKIP_MVN:-0}" != "1" ]]; then
@@ -51,8 +51,8 @@ case "$cmd" in
       compose --profile app up -d
     fi
     compose ps
-    echo "Web :8080 | SAS :9400 | Admin :10010 | RabbitMQ mgmt :15672 | Model Runner :12434"
-    echo "Models: ./docker/pull-models.ps1"
+    echo "Web :8080 | SAS :9400 | Admin :10010 | AI :10012 | Qdrant :6333 | RabbitMQ mgmt :15672"
+    echo "Models come up with the app profile. Pull ahead: bash docker/pull-models.sh"
     ;;
   down)
     compose --profile app down

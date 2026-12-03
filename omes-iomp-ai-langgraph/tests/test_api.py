@@ -152,6 +152,8 @@ def test_copilot_runtime_uses_the_same_session(tmp_path):
     )
     assert "MESSAGES_SNAPSHOT" in replay.text
     assert "在线 3 台" in replay.text
+    assert "先看数量" in replay.text
+    assert "cancelled" not in raw
     other = {"x-omes-internal-key": "test-key", "x-route-era-user": json.dumps({"userInfo": {"id": "u2"}})}
     hidden = client.post(
         "/inspection/ai/copilotkit/agent/default/connect",
@@ -164,6 +166,127 @@ def test_copilot_runtime_uses_the_same_session(tmp_path):
         headers=headers,
     )
     assert stopped.json()["stopped"] is True
+    stranger = client.delete("/inspection/ai/copilotkit/threads/" + thread_id, headers=other)
+    assert stranger.status_code == 204
+    assert client.get("/inspection/ai/copilotkit/threads", headers=headers).json()["threads"]
+    removed = client.delete("/inspection/ai/copilotkit/threads/" + thread_id, headers=headers)
+    assert removed.status_code == 204
+    assert client.get("/inspection/ai/copilotkit/threads", headers=headers).json()["threads"] == []
+
+
+def test_copilot_rename_archive_and_regenerate(tmp_path):
+    app, _knowledge = _app(tmp_path)
+    client = TestClient(app)
+    headers = {"x-omes-internal-key": "test-key", "x-route-era-user": json.dumps({"userInfo": {"id": "u1"}})}
+    other = {"x-omes-internal-key": "test-key", "x-route-era-user": json.dumps({"userInfo": {"id": "u2"}})}
+    thread_id = str(uuid.uuid4())
+    payload = {
+        "threadId": thread_id,
+        "runId": "run-1",
+        "messages": [{"id": "m1", "role": "user", "content": "现在有几台设备在线"}],
+    }
+    with client.stream("POST", "/inspection/ai/copilotkit/agent/default/run", headers=headers, json=payload) as response:
+        assert "在线 3 台" in "".join(response.iter_text())
+
+    again = {**payload, "runId": "run-2", "forwardedProps": {"regenerate": True}}
+    with client.stream("POST", "/inspection/ai/copilotkit/agent/default/run", headers=headers, json=again) as response:
+        assert "在线 3 台" in "".join(response.iter_text())
+    messages = client.get(
+        "/inspection/ai/agent/multi-chat/session/messages",
+        headers=headers,
+        params={"sessionId": thread_id},
+    ).json()["data"]
+    roles = [item["role"] for item in messages]
+    assert roles.count("user") == 1
+    assert roles.count("assistant-final") == 1
+    assert roles.count("assistant-thought") == 1
+
+    denied = client.patch(
+        "/inspection/ai/copilotkit/threads/" + thread_id,
+        headers=other,
+        json={"agentId": "default", "name": "别人改的"},
+    )
+    assert denied.status_code == 404
+    renamed = client.patch(
+        "/inspection/ai/copilotkit/threads/" + thread_id,
+        headers=headers,
+        json={"agentId": "default", "name": "在线设备"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["name"] == "在线设备"
+    listed = client.get("/inspection/ai/copilotkit/threads", headers=headers, params={"agentId": "default"}).json()["threads"]
+    assert listed[0]["name"] == "在线设备"
+    assert listed[0]["archived"] is False
+
+    stranger = client.post(
+        "/inspection/ai/copilotkit/threads/" + thread_id + "/archive",
+        headers=other,
+        json={"agentId": "default"},
+    )
+    assert stranger.status_code == 404
+    archived = client.post(
+        "/inspection/ai/copilotkit/threads/" + thread_id + "/archive",
+        headers=headers,
+        json={"agentId": "default"},
+    )
+    assert archived.status_code == 204
+    assert client.get("/inspection/ai/copilotkit/threads", headers=headers).json()["threads"] == []
+    assert client.get("/inspection/ai/agent/multi-chat/session/list", headers=headers).json()["data"] == []
+    hidden = client.get(
+        "/inspection/ai/copilotkit/threads",
+        headers=headers,
+        params={"includeArchived": "true", "agentId": "default"},
+    ).json()["threads"]
+    assert hidden[0]["id"] == thread_id
+    assert hidden[0]["archived"] is True
+    restored = client.patch(
+        "/inspection/ai/copilotkit/threads/" + thread_id,
+        headers=headers,
+        json={"agentId": "default", "archived": False},
+    )
+    assert restored.status_code == 200
+    active = client.get("/inspection/ai/copilotkit/threads", headers=headers).json()["threads"]
+    assert active[0]["id"] == thread_id
+    assert active[0]["name"] == "在线设备"
+    assert active[0]["archived"] is False
+    assert client.get(
+        "/inspection/ai/copilotkit/threads",
+        headers=headers,
+        params={"agentId": "device-agent"},
+    ).json()["threads"] == []
+
+
+def test_copilot_stop_cancels_before_the_answer_is_saved():
+    from app.copilot import _request_stop, _run
+
+    saved = {}
+
+    class PausingChat:
+        class sessions:
+            @staticmethod
+            def ensure_session(thread_id, title, operator):
+                return None
+
+        def iterate(self, body, selected=None):
+            yield ("status", "thinking")
+            yield ("thought", "先看数量")
+            _request_stop(body["sessionId"])
+            saved["reached"] = True
+            yield ("answer", "在线 3 台")
+            yield ("final", {"finalAnswer": "在线 3 台"})
+
+        def messages(self, session_id):
+            return []
+
+    raw = "".join(_run(PausingChat(), "default", {
+        "threadId": "thread-stop",
+        "messages": [{"role": "user", "content": "现在有几台设备在线"}],
+    }))
+    assert "REASONING_MESSAGE_START" in raw
+    assert "先看数量" in raw
+    assert "在线 3 台" not in raw
+    assert '"type": "cancelled"' in raw
+    assert saved.get("reached") is True
 
 
 def test_knowledge_ingest_and_extract(tmp_path):

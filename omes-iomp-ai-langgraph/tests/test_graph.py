@@ -82,6 +82,38 @@ def test_parse_uses_the_line_that_names_one_agent():
         pass
 
 
+def test_router_streams_thinking_before_the_id_is_chosen(tmp_path):
+    class StreamingModel:
+        def stream(self, messages, **kwargs):
+            yield AIMessage(content="<think>先看设备</think>")
+            yield AIMessage(content="device-agent")
+
+        def invoke(self, messages, **kwargs):
+            return AIMessage(content="<think>先看设备</think>device-agent")
+
+    settings = Settings(
+        vector_provider="memory",
+        base_url="http://127.0.0.1:9/v1",
+        internal_key="",
+        session_db=tmp_path / "sessions.db",
+    )
+    orchestrator = Orchestrator(
+        StreamingModel(),
+        PortalClient("http://127.0.0.1:9"),
+        KnowledgeBase(settings),
+        settings.portal_tsv,
+        react_factory=lambda model, tools, prompt: FixedAgent(),
+    )
+    events = list(orchestrator.events([HumanMessage(content="现在有几台设备在线")]))
+    thoughts = [payload for kind, payload in events if kind == "thought"]
+    answers = [index for index, (kind, _) in enumerate(events) if kind == "answer"]
+    assert thoughts[0] == "先看设备"
+    assert events.index(("thought", "先看设备")) < answers[0]
+    assert events[-1][1].selected_agent_id == "device-agent"
+    assert "先看设备" in events[-1][1].thought
+    assert "先数" in events[-1][1].thought
+
+
 def test_router_graph_runs_the_selected_agent(tmp_path):
     settings = Settings(
         vector_provider="memory",
