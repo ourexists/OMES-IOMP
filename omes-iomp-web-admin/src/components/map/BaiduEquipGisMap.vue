@@ -14,9 +14,9 @@ import { filterEquipWithCoords } from '@/utils/equip-gis'
 import {
   buildSceneInfoWindowHtml,
   buildSceneInfoWindowTitle,
-  mapDotFillColor,
   mapDotRadius,
-  mapDotShouldRipple,
+  mapGisDotFillColor,
+  mapGisDotShouldRipple,
   finishScenePoints,
   prepareSceneMapPoints,
   sceneDisplayCoord,
@@ -230,7 +230,10 @@ function upsertOverlay(point: SceneAggregatePoint) {
     return
   }
 
-  const snap = scenePointOverlaySnapshot(point)
+  const color = mapGisDotFillColor(point)
+  const radius = mapDotRadius(point)
+  const ripple = mapGisDotShouldRipple(point)
+  const snap = `${scenePointOverlaySnapshot(point)}|gis:${color}|${ripple ? 1 : 0}`
   const existing = overlayById.get(point.id)
   if (existing && overlaySnapById.get(point.id) === snap) {
     return
@@ -243,10 +246,6 @@ function upsertOverlay(point: SceneAggregatePoint) {
   const html = buildSceneInfoWindowHtml(t, point)
   const title = buildSceneInfoWindowTitle(point)
   const content = wrapInfoWindowHtml(title, html)
-
-  const color = mapDotFillColor(point)
-  const radius = mapDotRadius(point)
-  const ripple = mapDotShouldRipple(point)
 
   let info = infoById.get(point.id)
   if (!info) {
@@ -268,6 +267,7 @@ function upsertOverlay(point: SceneAggregatePoint) {
     color,
     radius,
     ripple,
+    className: 'gis-scene-dot',
     onClick: () => openInfoWindowForId(point.id),
   })
   map.addOverlay(handle.overlay as BMapGL.Marker)
@@ -864,5 +864,54 @@ onUnmounted(() => {
 .gis-map-popup-shell .status-dot-map.status-unknown {
   color: #bfbfbf;
   background: #bfbfbf;
+}
+
+.gis-scene-dot {
+  width: calc((var(--dot-r) + 16px) * 2);
+  height: calc((var(--dot-r) + 16px) * 2);
+}
+
+.gis-scene-dot .screen-scene-dot__halo {
+  width: calc(var(--dot-r) * 2 + 8px);
+  height: calc(var(--dot-r) * 2 + 8px);
+  background: transparent;
+  border: 2px solid var(--dot-color);
+  opacity: 0.4;
+  filter: none;
+}
+
+.gis-scene-dot .screen-scene-dot__core {
+  background:
+    radial-gradient(circle at 35% 32%, rgba(255, 255, 255, 0.9), transparent 42%),
+    var(--dot-color);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.35);
+}
+
+.gis-scene-dot .screen-scene-dot__ripple {
+  animation-name: gis-scene-dot-ripple;
+}
+
+.gis-scene-dot:not(.screen-scene-dot--ripple) .screen-scene-dot__halo {
+  opacity: 0;
+}
+
+.gis-scene-dot:not(.screen-scene-dot--ripple) .screen-scene-dot__core {
+  background: var(--dot-color);
+  box-shadow: none;
+  opacity: 0.72;
+}
+
+@keyframes gis-scene-dot-ripple {
+  0% {
+    width: calc(var(--dot-r) * 2 + 4px);
+    height: calc(var(--dot-r) * 2 + 4px);
+    opacity: 0.4;
+  }
+  100% {
+    width: calc((var(--dot-r) + 16px) * 2);
+    height: calc((var(--dot-r) + 16px) * 2);
+    opacity: 0;
+  }
 }
 </style>

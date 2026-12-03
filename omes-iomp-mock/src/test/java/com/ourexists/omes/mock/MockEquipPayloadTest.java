@@ -55,25 +55,50 @@ public class MockEquipPayloadTest {
     @Test
     public void alarmAndOfflineStaySparseAndSticky() {
         int period = 10;
+        int count = MockEquipContract.DEFAULT_COUNT;
         int offlineHold = MockMqttPublisher.holdSteps(period, MockMqttPublisher.OFFLINE_HOLD_SECONDS);
         int alarmHold = MockMqttPublisher.holdSteps(period, MockMqttPublisher.ALARM_HOLD_SECONDS);
         assertTrue(offlineHold * period >= MockMqttPublisher.OFFLINE_HOLD_SECONDS);
-        assertEquals(90.0, MockMqttPublisher.sample(250, 0, period)[0], 0.001);
-        assertEquals(90.0, MockMqttPublisher.sample(250, alarmHold - 1, period)[0], 0.001);
-        assertTrue(MockMqttPublisher.sample(250, alarmHold, period)[0] < 80);
-        assertEquals(null, MockMqttPublisher.sample(400, 0, period));
-        assertEquals(null, MockMqttPublisher.sample(400, offlineHold - 1, period));
-        assertTrue(MockMqttPublisher.sample(400, offlineHold, period) != null);
+        assertTrue(alarmHold * period >= MockMqttPublisher.ALARM_HOLD_SECONDS);
+        assertEquals(null, MockMqttPublisher.sample(400, 0, period, count));
+        assertEquals(null, MockMqttPublisher.sample(400, offlineHold - 1, period, count));
+        assertTrue(MockMqttPublisher.sample(400, offlineHold, period, count) != null);
+
         int alarm = 0;
         int silent = 0;
-        for (int device = 1; device <= 10_000; device++) {
-            if (MockMqttPublisher.sample(device, 0, period) == null) {
-                silent++;
-            } else if (MockMqttPublisher.alarming(device, 0, alarmHold)) {
+        int sameNextHour = 0;
+        boolean hourStable = true;
+        int hot = -1;
+        for (int device = 1; device <= count; device++) {
+            boolean now = MockMqttPublisher.alarming(device, 0, alarmHold, count);
+            boolean end = MockMqttPublisher.alarming(device, alarmHold - 1, alarmHold, count);
+            boolean next = MockMqttPublisher.alarming(device, alarmHold, alarmHold, count);
+            if (now != end) {
+                hourStable = false;
+            }
+            if (now && next) {
+                sameNextHour++;
+            }
+            if (now) {
                 alarm++;
+                if (hot < 0 && !next
+                        && MockMqttPublisher.sample(device, 0, period, count) != null
+                        && MockMqttPublisher.sample(device, alarmHold - 1, period, count) != null
+                        && MockMqttPublisher.sample(device, alarmHold, period, count) != null) {
+                    hot = device;
+                }
+            }
+            if (MockMqttPublisher.sample(device, 0, period, count) == null) {
+                silent++;
             }
         }
-        assertTrue(alarm > 0 && alarm < 100);
+        assertTrue(hourStable);
+        assertTrue(hot > 0);
+        assertTrue(alarm >= 5 && alarm <= 10);
+        assertTrue(sameNextHour < alarm);
         assertTrue(silent > 0 && silent < 80);
+        assertEquals(90.0, MockMqttPublisher.sample(hot, 0, period, count)[0], 0.001);
+        assertEquals(90.0, MockMqttPublisher.sample(hot, alarmHold - 1, period, count)[0], 0.001);
+        assertTrue(MockMqttPublisher.sample(hot, alarmHold, period, count)[0] < 80);
     }
 }

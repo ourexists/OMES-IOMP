@@ -7,6 +7,7 @@ export interface SceneDotOverlayOptions {
   color: string
   radius: number
   ripple: boolean
+  className?: string
   onClick?: () => void
 }
 
@@ -46,9 +47,14 @@ function rebuildRippleLayers(div: HTMLElement, ripple: boolean) {
   }
 }
 
-export function buildSceneDotElement(color: string, radius: number, ripple: boolean): HTMLElement {
+export function buildSceneDotElement(
+  color: string,
+  radius: number,
+  ripple: boolean,
+  className?: string,
+): HTMLElement {
   const root = document.createElement('div')
-  root.className = 'screen-scene-dot'
+  root.className = className ? `screen-scene-dot ${className}` : 'screen-scene-dot'
   applySceneDotStyle(root, color, radius, ripple)
 
   if (ripple) {
@@ -114,7 +120,7 @@ export function createSceneDotOverlay(
 
   SceneDotOverlay.prototype.initialize = function initialize(map: OverlayMap) {
     this._map = map
-    const div = buildSceneDotElement(style.color, style.radius, style.ripple)
+    const div = buildSceneDotElement(style.color, style.radius, style.ripple, options.className)
     div.addEventListener('click', (event) => {
       event.stopPropagation()
       options.onClick?.()

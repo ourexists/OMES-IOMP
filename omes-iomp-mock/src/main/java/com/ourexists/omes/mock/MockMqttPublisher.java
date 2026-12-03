@@ -20,7 +20,8 @@ import java.time.ZoneOffset;
 
 /**
  * 每轮按 MOCK0001 起发布 count 台设备。约一成停机，其余运行。
- * 温度、压力、液位按设备和轮次拉开。约 0.4% 抬高温度触发报警，约 0.25% 停报直到被判离线，窗口到了就换一批。
+ * 温度、压力、液位按设备和轮次拉开。每小时随机 5 到 10 台抬高温度报警，小时内不换，下一小时再抽一批。
+ * 约 0.25% 停报直到被判离线。
  */
 @Component
 public class MockMqttPublisher implements ApplicationRunner {
@@ -29,8 +30,10 @@ public class MockMqttPublisher implements ApplicationRunner {
     private static final ZoneOffset ZONE = ZoneOffset.ofHours(8);
     /** 长于默认离线超时（120 秒），停报约 5 分钟后恢复。 */
     static final int OFFLINE_HOLD_SECONDS = 300;
-    static final int ALARM_HOLD_SECONDS = 300;
-    private static final int ALARM_EVERY = 250;
+    /** 同一批报警保持一小时，到点整批换掉。 */
+    static final int ALARM_HOLD_SECONDS = 3600;
+    private static final int ALARM_MIN = 5;
+    private static final int ALARM_MAX = 10;
     private static final int OFFLINE_EVERY = 400;
 
     @Value("${omes.mock.broker}")
@@ -121,7 +124,7 @@ public class MockMqttPublisher implements ApplicationRunner {
         String time = OffsetDateTime.now(ZONE).toString();
         int published = 0;
         for (int i = 1; i <= count; i++) {
-            double[] point = sample(i, step, periodSeconds);
+            double[] point = sample(i, step, periodSeconds, count);
             if (point == null) {
                 continue;
             }
@@ -139,12 +142,12 @@ public class MockMqttPublisher implements ApplicationRunner {
     }
 
     /** 停报返回 null。报警时温度抬到规则阈值以上，其余读数仍按设备区分。 */
-    static double[] sample(int index1, int step, int periodSeconds) {
+    static double[] sample(int index1, int step, int periodSeconds, int deviceCount) {
         if (offline(index1, step, holdSteps(periodSeconds, OFFLINE_HOLD_SECONDS))) {
             return null;
         }
         double[] point = point(index1, step);
-        if (alarming(index1, step, holdSteps(periodSeconds, ALARM_HOLD_SECONDS))) {
+        if (alarming(index1, step, holdSteps(periodSeconds, ALARM_HOLD_SECONDS), deviceCount)) {
             point[0] = MockEquipContract.ALARM_TEMP;
         }
         return point;
@@ -155,9 +158,47 @@ public class MockMqttPublisher implements ApplicationRunner {
         return Math.max(1, (holdSeconds + period - 1) / period);
     }
 
-    static boolean alarming(int index1, int step, int holdSteps) {
-        int window = step / Math.max(holdSteps, 1);
-        return Math.floorMod(index1 + window, ALARM_EVERY) == 0;
+    /** 当前小时抽中的设备。同一小时内结果不变。 */
+    static boolean alarming(int index1, int step, int holdSteps, int deviceCount) {
+        if (index1 < 1 || index1 > deviceCount) {
+            return false;
+        }
+        int hour = step / Math.max(holdSteps, 1);
+        int quota = Math.min(alarmQuota(hour), deviceCount);
+        int stride = coprimeStride(hour, deviceCount);
+        int start = Math.floorMod(mix(hour + 1, 13), deviceCount);
+        for (int slot = 0; slot < quota; slot++) {
+            int id = (int) (Math.floorMod(start + (long) slot * stride, deviceCount) + 1);
+            if (id == index1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int alarmQuota(int hour) {
+        return ALARM_MIN + Math.floorMod(mix(hour + 1, 97), ALARM_MAX - ALARM_MIN + 1);
+    }
+
+    /** 与设备总数互质，保证这一小时抽出的下标不重复。 */
+    private static int coprimeStride(int hour, int count) {
+        if (count <= 1) {
+            return 1;
+        }
+        int stride = 1 + Math.floorMod(mix(hour + 1, 29), count - 1);
+        while (gcd(stride, count) != 1) {
+            stride = stride == count - 1 ? 1 : stride + 1;
+        }
+        return stride;
+    }
+
+    private static int gcd(int a, int b) {
+        while (b != 0) {
+            int t = a % b;
+            a = b;
+            b = t;
+        }
+        return a;
     }
 
     static boolean offline(int index1, int step, int holdSteps) {

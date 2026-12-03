@@ -25,7 +25,7 @@ import {
 import WorkshopSceneSidePanel from '@/components/WorkshopSceneSidePanel.vue'
 import BaiduEquipScreenMap from '@/components/map/BaiduEquipScreenMap.vue'
 import { hasBaiduMapAk } from '@/config/baidu-map'
-import { TECH_SCREEN_MAP_COLORS } from '@/utils/equip-screen-map'
+import { GIS_MAP_DOT_COLORS, TECH_SCREEN_MAP_COLORS } from '@/utils/equip-screen-map'
 import { message } from 'ant-design-vue'
 import { safeExitFullscreen } from '@/utils/fullscreen'
 
@@ -238,11 +238,11 @@ const footerMarquee = computed(() => {
 })
 
 const mapLegendItems = computed(() => [
-  { key: 'online', color: TECH_COLORS.online, label: t('equipScreenPage.legendOnline') },
-  { key: 'offline', color: TECH_COLORS.offline, label: t('equipScreenPage.legendOffline') },
-  { key: 'running', color: TECH_COLORS.running, label: t('equipScreenPage.legendRunning') },
-  { key: 'stopped', color: TECH_COLORS.stopped, label: t('equipScreenPage.legendStopped') },
-  { key: 'alarm', color: TECH_COLORS.alarm, label: t('equipScreenPage.legendAlarm') },
+  { key: 'online', color: GIS_MAP_DOT_COLORS.online, label: t('equipScreenPage.legendOnline') },
+  { key: 'offline', color: GIS_MAP_DOT_COLORS.offline, label: t('equipScreenPage.legendOffline') },
+  { key: 'running', color: GIS_MAP_DOT_COLORS.running, label: t('equipScreenPage.legendRunning') },
+  { key: 'stopped', color: GIS_MAP_DOT_COLORS.stopped, label: t('equipScreenPage.legendStopped') },
+  { key: 'alarm', color: GIS_MAP_DOT_COLORS.alarm, label: t('equipScreenPage.legendAlarm') },
 ])
 
 function resolveAlarmLevel(item: AlarmMessageRecord): 'notice' | 'warn' | 'danger' {
@@ -1057,6 +1057,7 @@ onUnmounted(() => {
                   >
                     <span
                       class="equip-screen-status-dot"
+                      :class="{ 'equip-screen-status-dot--quiet': item.key === 'offline' }"
                       :style="{ color: item.color, background: item.color }"
                     />
                     {{ item.label }}

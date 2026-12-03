@@ -225,6 +225,44 @@ export function mapDotRadius(point: SceneAggregatePoint): number {
   return Math.min(9, Math.max(5, 4.2 + c * 0.38))
 }
 
+/** GIS 浅色底图用的状态色，与图例同一套强调色 */
+export const GIS_MAP_DOT_COLORS = {
+  online: '#0ea5e9',
+  offline: '#94a3b8',
+  alarm: '#ef4444',
+  running: '#10b981',
+  stopped: '#eab308',
+} as const
+
+type GisDotTone = keyof typeof GIS_MAP_DOT_COLORS
+
+/** 没有在线设备时固定离线，告警/运行不再把点点亮 */
+function gisDotTone(point: SceneAggregatePoint): GisDotTone {
+  const st = point.sceneStats
+  if (st.online <= 0) {
+    return 'offline'
+  }
+  if (st.alarm > 0) {
+    return 'alarm'
+  }
+  if (st.running > 0 && st.stopped <= 0 && st.running >= st.online) {
+    return 'running'
+  }
+  if (st.running <= 0) {
+    return 'stopped'
+  }
+  return 'online'
+}
+
+export function mapGisDotFillColor(point: SceneAggregatePoint): string {
+  return GIS_MAP_DOT_COLORS[gisDotTone(point)]
+}
+
+export function mapGisDotShouldRipple(point: SceneAggregatePoint): boolean {
+  const tone = gisDotTone(point)
+  return tone === 'alarm' || tone === 'running' || tone === 'online'
+}
+
 /** 与 techScreenMaplibre.js 默认 ripple 周期一致（供 CSS 动画使用） */
 export const SCENE_DOT_RIPPLE_PERIOD_MS = 2200
 export const SCENE_DOT_RIPPLE_PHASE_OFFSET = 0.52

@@ -1345,6 +1345,12 @@ html.standalone-page .equip-screen-root {
   animation: equip-screen-dot-pulse 2.4s ease-in-out infinite;
 }
 
+.equip-screen-status-dot--quiet {
+  animation: none;
+  box-shadow: none;
+  opacity: 0.72;
+}
+
 @keyframes equip-screen-dot-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.75; transform: scale(0.92); }
