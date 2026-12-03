@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import CompactSearchActions from '@/components/admin/CompactSearchActions.vue'
 import AdminPanelTitle from '@/components/admin/AdminPanelTitle.vue'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import type { VNode } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -10,8 +11,8 @@ import {
   ReloadOutlined, UnorderedListOutlined,
   WifiOutlined,
 } from '@ant-design/icons-vue'
-import type { EquipRecord, WorkshopNode } from '@/api/device'
-import { fetchEquipRealtimeList, fetchEquipTypes } from '@/api/device'
+import type { EquipCountResult, EquipRealtimeState, EquipRecord, WorkshopNode } from '@/api/device'
+import { fetchEquipRealtimeCount, fetchEquipRealtimeList, fetchEquipTypes } from '@/api/device'
 import WorkshopTreeSelect from '@/components/WorkshopTreeSelect.vue'
 import RealtimeDeviceCard from './components/RealtimeDeviceCard.vue'
 import RealtimeDeviceList from './components/RealtimeDeviceList.vue'
@@ -22,11 +23,20 @@ const { t } = useI18n()
 const router = useRouter()
 
 const REALTIME_POLL_MS = 5000
+const REALTIME_PAGE_SIZE = 24
 const VIEW_STORAGE_KEY = 'equip_realtime_view'
 const FILTER_STORAGE_KEY = 'equip_realtime_filter'
 
 type ViewMode = 'card' | 'list'
-type StateFilter = '' | '1' | '0' | 'run' | 'stop' | 'alarm'
+type StateFilter = EquipRealtimeState
+
+function readStateFilter(): StateFilter {
+  const raw = localStorage.getItem(FILTER_STORAGE_KEY) || ''
+  if (raw === '1') return 'online'
+  if (raw === '0') return 'offline'
+  if (raw === 'online' || raw === 'offline' || raw === 'run' || raw === 'stop' || raw === 'alarm') return raw
+  return ''
+}
 
 const selectedWorkshop = ref<WorkshopNode | null>(null)
 /** 用户主动查询/刷新时的按钮 loading */
@@ -48,7 +58,12 @@ const searchForm = reactive({
 const viewMode = ref<ViewMode>(
   (localStorage.getItem(VIEW_STORAGE_KEY) as ViewMode) === 'list' ? 'list' : 'card',
 )
-const stateFilter = ref<StateFilter>((localStorage.getItem(FILTER_STORAGE_KEY) as StateFilter) || '')
+const stateFilter = ref<StateFilter>(readStateFilter())
+const page = ref(1)
+const pageSize = ref(REALTIME_PAGE_SIZE)
+const listTotal = ref(0)
+const totalExact = ref(true)
+const summary = ref<EquipCountResult>({})
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let loadRequestId = 0
@@ -66,8 +81,6 @@ const gridScrollStyle = computed(() => {
   }
 })
 
-const totalCount = computed(() => sourceList.value.length)
-
 type KpiItem = {
   key: StateFilter
   label: string
@@ -75,41 +88,15 @@ type KpiItem = {
   tone: string
 }
 
-const filteredList = computed(() => {
-  const list = sourceList.value
-  const f = stateFilter.value
-  if (!f) return list
-  if (f === 'run') return list.filter((item) => item.onlineState === 1 && item.runState === 1)
-  if (f === 'stop') return list.filter((item) => item.onlineState === 1 && item.runState === 0)
-  if (f === 'alarm') return list.filter((item) => item.onlineState === 1 && item.alarmState === 1)
-  const state = Number(f)
-  if (!Number.isNaN(state)) return list.filter((item) => item.onlineState === state)
-  return list
-})
-
-/** 统计基于 filteredList，与列表数据一致；查询无变化时不重算 */
-const statusCounts = computed(() => {
-  const c = { online: 0, offline: 0, run: 0, stop: 0, alarm: 0 }
-  for (const item of sourceList.value) {
-    if (item.onlineState === 0) {
-      c.offline += 1
-      continue
-    }
-    c.online += 1
-    if (item.runState === 1) c.run += 1
-    else if (item.runState === 0) c.stop += 1
-    if (item.alarmState === 1) c.alarm += 1
-  }
-  return c
-})
-
 const kpiItems = computed<KpiItem[]>(() => [
-  { key: '1', label: t('realtimePage.online'), count: statusCounts.value.online, tone: 'online' },
-  { key: '0', label: t('realtimePage.offline'), count: statusCounts.value.offline, tone: 'offline' },
-  { key: 'run', label: t('realtimePage.run'), count: statusCounts.value.run, tone: 'run' },
-  { key: 'stop', label: t('realtimePage.stop'), count: statusCounts.value.stop, tone: 'stop' },
-  { key: 'alarm', label: t('realtimePage.alarm'), count: statusCounts.value.alarm, tone: 'alarm' },
+  { key: 'online', label: t('realtimePage.online'), count: summary.value.online ?? 0, tone: 'online' },
+  { key: 'offline', label: t('realtimePage.offline'), count: summary.value.offline ?? 0, tone: 'offline' },
+  { key: 'run', label: t('realtimePage.run'), count: summary.value.run ?? 0, tone: 'run' },
+  { key: 'stop', label: t('realtimePage.stop'), count: summary.value.stop ?? 0, tone: 'stop' },
+  { key: 'alarm', label: t('realtimePage.alarm'), count: summary.value.alarm ?? 0, tone: 'alarm' },
 ])
+
+const lastPage = computed(() => Math.max(1, Math.ceil(listTotal.value / pageSize.value)))
 
 function applyEquipList(nextList: EquipRecord[], silent: boolean) {
   const normalized = Array.isArray(nextList) ? nextList : []
@@ -126,11 +113,18 @@ function applyEquipList(nextList: EquipRecord[], silent: boolean) {
 function toggleStateFilter(key: StateFilter) {
   stateFilter.value = stateFilter.value === key ? '' : key
   localStorage.setItem(FILTER_STORAGE_KEY, stateFilter.value)
+  page.value = 1
+  void loadData()
 }
 
 function clearStateFilter() {
+  if (!stateFilter.value && page.value === 1) {
+    return
+  }
   stateFilter.value = ''
   localStorage.setItem(FILTER_STORAGE_KEY, '')
+  page.value = 1
+  void loadData()
 }
 
 function setViewMode(mode: ViewMode) {
@@ -158,16 +152,28 @@ async function loadData(options: { silent?: boolean } = {}) {
     silentLoading = true
   }
   try {
-    const list = await fetchEquipRealtimeList({
+    const query = {
       workshopCode: selectedWorkshop.value?.selfCode ?? null,
       name: searchForm.name.trim() || undefined,
       selfCode: searchForm.selfCode.trim() || undefined,
       type: searchForm.type,
-    })
+      page: page.value,
+      pageSize: pageSize.value,
+    }
+    const listPromise = fetchEquipRealtimeList({ ...query, state: stateFilter.value })
+    const countPromise = fetchEquipRealtimeCount(query)
+    const list = await listPromise
     if (requestId !== loadRequestId) {
       return
     }
-    applyEquipList(list, silent)
+    applyEquipList(list.records, silent)
+    listTotal.value = list.total
+    totalExact.value = list.totalExact
+    const count = await countPromise
+    if (requestId !== loadRequestId) {
+      return
+    }
+    summary.value = count || {}
   } finally {
     if (requestId === loadRequestId) {
       if (!silent) {
@@ -183,7 +189,30 @@ async function loadData(options: { silent?: boolean } = {}) {
 }
 
 function onSearch() {
+  page.value = 1
   void loadData()
+}
+
+function onPageChange(nextPage: number, nextSize: number) {
+  const size = nextSize === 48 ? 48 : REALTIME_PAGE_SIZE
+  if (size !== pageSize.value) {
+    pageSize.value = size
+    page.value = 1
+    void loadData()
+    return
+  }
+  if (!totalExact.value && nextPage === lastPage.value && nextPage !== page.value) {
+    return
+  }
+  page.value = nextPage
+  void loadData()
+}
+
+function renderPageItem(opt: { page: number; type: string; originalElement: VNode }) {
+  if (!totalExact.value && opt.type === 'page' && opt.page === lastPage.value && lastPage.value > 1) {
+    return h('span', { class: 'realtime-page-last' }, String(opt.page))
+  }
+  return opt.originalElement
 }
 
 function onReset() {
@@ -215,8 +244,10 @@ function syncScrollLayout() {
   const pageBottom = pageEl?.getBoundingClientRect().bottom ?? window.innerHeight
   const bodyBottom = cardBody?.getBoundingClientRect().bottom ?? pageBottom
   const bottomLimit = Math.min(pageBottom, bodyBottom)
+  const pager = inner.querySelector('.realtime-pagination') as HTMLElement | null
+  const pagerHeight = pager?.offsetHeight ?? 0
 
-  const nextHeight = Math.max(220, Math.floor(bottomLimit - anchorBottom - 16))
+  const nextHeight = Math.max(220, Math.floor(bottomLimit - anchorBottom - 16 - pagerHeight))
 
   if (nextHeight > 0 && nextHeight !== scrollAreaHeight.value) {
     scrollAreaHeight.value = nextHeight
@@ -249,6 +280,7 @@ function onVisibilityChange() {
 }
 
 watch(selectedWorkshop, () => {
+  page.value = 1
   void loadData()
 })
 
@@ -312,9 +344,9 @@ onUnmounted(() => {
               :class="{ 'kpi-card--active': stateFilter === '' }"
               @click="clearStateFilter"
             >
-              <span class="kpi-card__value">{{ totalCount }}</span>
+              <span class="kpi-card__value">{{ summary.total ?? 0 }}</span>
               <span class="kpi-card__label">{{ t('realtimePage.totalDevices') }}</span>
-              <span class="kpi-card__hint">{{ t('realtimePage.showing', { count: filteredList.length }) }}</span>
+              <span class="kpi-card__hint">{{ t('realtimePage.showing', { count: listTotal }) }}</span>
             </button>
             <button
               v-for="item in kpiItems"
@@ -406,21 +438,35 @@ onUnmounted(() => {
               >
                 <div class="device-grid">
                   <RealtimeDeviceCard
-                    v-for="item in filteredList"
+                    v-for="item in sourceList"
                     :key="item.id"
                     v-memo="[item]"
                     :item="item"
                     @open="openDetail"
                   />
 
-                  <a-empty v-if="!filteredList.length" class="grid-empty" :description="t('realtimePage.empty')" />
+                  <a-empty v-if="!sourceList.length" class="grid-empty" :description="t('realtimePage.empty')" />
                 </div>
               </div>
 
               <div v-else ref="gridRef" class="device-list-wrap" :style="gridScrollStyle">
-                <RealtimeDeviceList :items="filteredList" @open="openDetail" />
+                <RealtimeDeviceList :items="sourceList" @open="openDetail" />
               </div>
             </a-spin>
+          </div>
+
+          <div v-if="listTotal > 0" class="realtime-pagination">
+            <a-pagination
+              :current="page"
+              :page-size="pageSize"
+              :total="listTotal"
+              :page-size-options="['24', '48']"
+              show-size-changer
+              :show-quick-jumper="false"
+              :show-total="(total: number) => t('realtimePage.paginationTotal', { total })"
+              :item-render="renderPageItem"
+              @change="onPageChange"
+            />
           </div>
       </div>
     </a-card>
@@ -491,7 +537,7 @@ onUnmounted(() => {
   min-height: 0;
   max-height: 100%;
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   gap: 12px;
   overflow: hidden;
 }
@@ -744,6 +790,22 @@ onUnmounted(() => {
   border-radius: 4px;
 }
 
+.realtime-pagination {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid var(--omes-color-border, #e8eef5);
+}
+
+.realtime-page-last {
+  display: inline-block;
+  min-width: 32px;
+  color: rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  cursor: not-allowed;
+}
+
 @media (max-width: 1200px) {
   .kpi-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -766,7 +828,7 @@ onUnmounted(() => {
 
   .realtime-card-inner {
     height: auto;
-    grid-template-rows: auto auto auto;
+    grid-template-rows: auto auto auto auto;
   }
 
   .content-panel {

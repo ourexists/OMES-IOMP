@@ -162,8 +162,9 @@ request.interceptors.response.use(
             data: {
               records: result.data,
               total: result.pagination.total,
-              current: result.pagination.page,
+              current: result.pagination.page ?? result.pagination.current,
               pageSize: result.pagination.pageSize,
+              totalExact: result.pagination.totalExact,
             },
           }
         }
@@ -227,7 +228,13 @@ export async function postForm<T = unknown>(url: string, payload: Record<string,
 }
 
 export async function postPage<T>(url: string, body?: PageQuery) {
-  const { data } = await request.post<{ records: T[]; total: number; current?: number; pageSize?: number }>(
+  const { data } = await request.post<{
+    records: T[]
+    total: number
+    current?: number
+    pageSize?: number
+    totalExact?: boolean
+  }>(
     url,
     { page: 1, pageSize: 10, ...body },
     { headers: { 'Content-Type': 'application/json' } },

@@ -8,8 +8,11 @@ export interface ApiResult<T = unknown> {
 export interface Pagination {
   total: number
   page?: number
+  /** 后端 Pagination 字段名是 current，page 是旧读取位 */
+  current?: number
   pageSize?: number
   pages?: number
+  totalExact?: boolean
 }
 
 export interface PageResult<T> {
@@ -17,6 +20,7 @@ export interface PageResult<T> {
   total: number
   current?: number
   pageSize?: number
+  totalExact?: boolean
 }
 
 export interface PageQuery {

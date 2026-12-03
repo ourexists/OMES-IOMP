@@ -899,6 +899,11 @@ COMMENT ON COLUMN "public"."t_equip"."enable_date" IS '启用日期，用于健�
 COMMENT ON COLUMN "public"."t_equip"."health_template_id" IS '关联健康规则模板ID';
 COMMENT ON TABLE "public"."t_equip" IS '设备表';
 
+CREATE INDEX "idx_t_equip_tenant_id" ON "public"."t_equip" USING btree ("tenant_id", "id");
+CREATE INDEX "idx_t_equip_tenant_workshop_id" ON "public"."t_equip" USING btree ("tenant_id", "workshop_code", "id");
+CREATE INDEX "idx_t_equip_tenant_type_id" ON "public"."t_equip" USING btree ("tenant_id", "type", "id");
+CREATE INDEX "idx_t_equip_tenant_self_code" ON "public"."t_equip" USING btree ("tenant_id", "self_code");
+
 -- ----------------------------
 -- Table structure for t_equip_collect
 -- ----------------------------

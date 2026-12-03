@@ -9,8 +9,6 @@ import com.ourexists.era.framework.core.exceptions.EraCommonException;
 import com.ourexists.era.framework.core.model.dto.IdsDto;
 import com.ourexists.era.framework.core.model.dto.MapDto;
 import com.ourexists.era.framework.core.model.vo.JsonResponseEntity;
-import com.ourexists.era.framework.core.user.UserContext;
-import com.ourexists.era.framework.core.utils.CollectionUtil;
 import com.ourexists.era.framework.core.utils.RemoteHandleUtils;
 import com.ourexists.omes.device.core.equip.cache.EquipControlRealtime;
 import com.ourexists.omes.device.core.equip.cache.EquipRealtime;
@@ -21,14 +19,15 @@ import com.ourexists.omes.device.enums.AlarmLevelEnum;
 import com.ourexists.omes.device.feign.EquipFeign;
 import com.ourexists.omes.device.feign.GatewayFeign;
 import com.ourexists.omes.device.feign.ProductFeign;
-import com.ourexists.omes.device.feign.WorkshopFeign;
 import com.ourexists.omes.device.model.*;
+import com.ourexists.omes.portal.device.EquipUserWorkshopLimit;
 import com.ourexists.omes.portal.device.model.EquipCountDto;
+import com.ourexists.omes.portal.device.model.EquipRealtimePageQuery;
+import com.ourexists.omes.portal.device.model.RealtimePagination;
+import com.ourexists.omes.portal.device.service.EquipRealtimeQueryService;
 import com.ourexists.omes.portal.device.protocol.ProtocolManagerRunner;
 import com.ourexists.omes.portal.device.protocol.dgw.DgwHttpConnectSupport;
 import com.ourexists.omes.portal.device.protocol.dgw.DgwPointAddress;
-import com.ourexists.omes.ucenter.feign.RoleFeign;
-import com.ourexists.omes.ucenter.role.RoleDto;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;
@@ -49,12 +48,6 @@ public class EquipController {
     private EquipFeign feign;
 
     @Autowired
-    private WorkshopFeign workshopFeign;
-
-    @Autowired
-    private RoleFeign roleFeign;
-
-    @Autowired
     private GatewayFeign gatewayFeign;
 
     @Autowired
@@ -64,32 +57,42 @@ public class EquipController {
     private EquipRealtimeManager equipRealtimeManager;
 
     @Autowired
+    private EquipUserWorkshopLimit workshopLimit;
+
+    @Autowired
+    private EquipRealtimeQueryService equipRealtimeQueryService;
+
+    @Autowired
     private ProtocolManagerRunner protocolManagerRunner;
 
     @Operation(summary = "分页查询", description = "分页查询")
     @PostMapping("selectByPage")
     public JsonResponseEntity<List<EquipDto>> selectByPage(@RequestBody EquipPageQuery dto) {
         try {
-            if (dto.getLimitUserWorkshop()) {
-                List<RoleDto> roleDtos = RemoteHandleUtils.getDataFormResponse(
-                        roleFeign.selectRoleWhichAccHoldOnly(UserContext.getUser().getId())
-                );
-                List<String> roleIds = roleDtos.stream().map(RoleDto::getId).toList();
-                if (CollectionUtil.isBlank(roleIds)) {
+            List<String> workshopCodes = workshopLimit.authorizedOrNull(dto.getLimitUserWorkshop());
+            if (workshopCodes != null) {
+                if (workshopCodes.isEmpty()) {
                     return JsonResponseEntity.success(Collections.emptyList());
                 }
-                List<WorkshopTreeNode> workshopTreeNodes =
-                        RemoteHandleUtils.getDataFormResponse(workshopFeign.selectAssignTrees(roleIds, false));
-                if (CollectionUtil.isBlank(workshopTreeNodes)) {
-                    return JsonResponseEntity.success(Collections.emptyList());
-                }
-                List<String> workshopCodes = workshopTreeNodes.stream().map(WorkshopTreeNode::getSelfCode).toList();
                 dto.setWorkshopCodes(workshopCodes);
             }
         } catch (EraCommonException e) {
             throw new RuntimeException(e);
         }
         return feign.selectByPage(dto);
+    }
+
+    @Operation(summary = "实时设备当前页", description = "库分页定设备，Redis 只补当前页实时态")
+    @PostMapping("selectRealtimePage")
+    public JsonResponseEntity<List<EquipDto>> selectRealtimePage(@RequestBody EquipRealtimePageQuery query) {
+        try {
+            EquipRealtimeQueryService.RealtimePage page = equipRealtimeQueryService.selectPage(query);
+            return JsonResponseEntity.success(
+                    page.getRecords(),
+                    new RealtimePagination(page.getTotal(), page.getPage(), page.getPageSize(), page.isTotalExact()));
+        } catch (EraCommonException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     @Operation(summary = "新增或修改根据id", description = "新增或修改根据id")
@@ -147,48 +150,11 @@ public class EquipController {
     @Operation(summary = "统计实时数据", description = "统计实时数据")
     @PostMapping("countRealtime")
     public JsonResponseEntity<EquipCountDto> countRealtime(@RequestBody EquipPageQuery dto) {
-        EquipCountDto r = new EquipCountDto();
         try {
-            dto.setRequirePage(false);
-            dto.setNeedRealtime(true);
-            if (dto.getLimitUserWorkshop()) {
-                List<RoleDto> roleDtos = RemoteHandleUtils.getDataFormResponse(
-                        roleFeign.selectRoleWhichAccHoldOnly(UserContext.getUser().getId())
-                );
-                List<String> roleIds = roleDtos.stream().map(RoleDto::getId).toList();
-                if (CollectionUtil.isBlank(roleIds)) {
-                    return JsonResponseEntity.success(r);
-                }
-                List<WorkshopTreeNode> workshopTreeNodes =
-                        RemoteHandleUtils.getDataFormResponse(workshopFeign.selectAssignTrees(roleIds, false));
-                if (CollectionUtil.isBlank(workshopTreeNodes)) {
-                    return JsonResponseEntity.success(r);
-                }
-                List<String> workshopCodes = workshopTreeNodes.stream().map(WorkshopTreeNode::getSelfCode).toList();
-                dto.setWorkshopCodes(workshopCodes);
-            }
-            List<EquipDto> equipDtos = RemoteHandleUtils.getDataFormResponse(feign.selectByPage(dto));
-            for (EquipDto equipDto : equipDtos) {
-                r.setTotal(r.getTotal() + 1);
-                if (equipDto.getOnlineState() == 1) {
-                    r.setOnline(r.getOnline() + 1);
-                    if (equipDto.getRunState() == 1) {
-                        r.setRun(r.getRun() + 1);
-                    } else {
-                        r.setStopped(r.getStopped() + 1);
-                    }
-                    if (equipDto.getAlarmState() == 1) {
-                        r.setAlarm(r.getAlarm() + 1);
-                    }
-                } else {
-                    r.setOffline(r.getOffline() + 1);
-                }
-            }
-
+            return JsonResponseEntity.success(equipRealtimeQueryService.count(dto));
         } catch (EraCommonException e) {
             throw new RuntimeException(e);
         }
-        return JsonResponseEntity.success(r);
     }
 
 

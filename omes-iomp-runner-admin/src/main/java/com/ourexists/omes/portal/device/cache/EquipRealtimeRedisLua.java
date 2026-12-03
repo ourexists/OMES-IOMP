@@ -6,7 +6,6 @@ import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
-import org.springframework.data.redis.core.script.ScriptUtils;
 import org.springframework.data.redis.serializer.RedisSerializer;
 
 import java.nio.charset.StandardCharsets;
@@ -281,12 +280,24 @@ public final class EquipRealtimeRedisLua {
         try {
             connection.evalSha(script.getSha1(), ReturnType.INTEGER, keySize, keysAndArgs);
         } catch (RuntimeException ex) {
-            if (!ScriptUtils.exceptionContainsNoScriptError(ex)) {
+            if (!containsNoScript(ex)) {
                 throw ex;
             }
             connection.eval(scriptBytes, ReturnType.INTEGER, keySize, keysAndArgs);
         }
         return null;
+    }
+
+    private static boolean containsNoScript(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            String message = current.getMessage();
+            if (message != null && message.contains("NOSCRIPT")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     @SuppressWarnings("unchecked")

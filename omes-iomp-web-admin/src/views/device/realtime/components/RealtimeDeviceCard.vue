@@ -65,7 +65,14 @@ const alarmLabel = computed(() => {
 
 const displayAttrs = computed(() => (props.item.attrs ?? []).slice(0, 4))
 const hasTelemetry = computed(() => displayAttrs.value.length > 0)
-const hasMoreAttrs = computed(() => (props.item.attrs?.length ?? 0) > 4)
+const moreAttrCount = computed(() => {
+  const shown = props.item.attrs?.length ?? 0
+  if (typeof props.item.attrTotal === 'number') {
+    return Math.max(0, props.item.attrTotal - shown)
+  }
+  return shown > 4 ? shown - 4 : 0
+})
+const hasMoreAttrs = computed(() => moreAttrCount.value > 0)
 
 function attrDisplayValue(value: unknown): string {
   if (value == null || value === '') {
@@ -112,7 +119,7 @@ function attrDisplayValue(value: unknown): string {
     <section v-if="hasTelemetry" class="rt-card__telemetry">
       <div class="telemetry-head">
         <span>{{ t('realtimePage.telemetry') }}</span>
-        <span v-if="hasMoreAttrs" class="telemetry-more">+{{ (item.attrs?.length ?? 0) - 4 }}</span>
+        <span v-if="hasMoreAttrs" class="telemetry-more">+{{ moreAttrCount }}</span>
       </div>
       <ul class="telemetry-list">
         <li v-for="(attr, idx) in displayAttrs" :key="idx" class="telemetry-row">

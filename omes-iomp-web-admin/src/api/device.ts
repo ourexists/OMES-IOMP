@@ -62,14 +62,39 @@ export interface EquipRecord {
   alarmChangeTime?: string
   alarmTexts?: string[]
   attrs?: EquipAttrItem[]
+  /** 属性全长。列表接口 attrs 只带前 4 个 */
+  attrTotal?: number
   controls?: EquipControlItem[]
 }
+
+export type EquipRealtimeState = '' | 'online' | 'offline' | 'run' | 'stop' | 'alarm'
 
 export interface EquipRealtimeQuery {
   workshopCode?: string | null
   name?: string
   selfCode?: string
   type?: string | number
+  state?: EquipRealtimeState
+  page?: number
+  pageSize?: number
+}
+
+export interface EquipRealtimeListResult {
+  records: EquipRecord[]
+  total: number
+  totalExact: boolean
+}
+
+export interface EquipCountResult {
+  total?: number
+  online?: number
+  offline?: number
+  alarm?: number
+  run?: number
+  /** 在线且停止 */
+  stop?: number
+  /** 在线且非运行，概览继续用这个字段 */
+  stopped?: number
 }
 
 export interface ProductOption {
@@ -96,18 +121,33 @@ export function fetchEquipPage(params: Record<string, unknown>) {
   return postPage<EquipRecord>('/equip/selectByPage', params)
 }
 
-export async function fetchEquipRealtimeList(query: EquipRealtimeQuery = {}) {
-  const result = await postPage<EquipRecord>('/equip/selectByPage', {
-    page: 1,
-    pageSize: 10,
-    requirePage: false,
-    needRealtime: true,
+export async function fetchEquipRealtimeList(query: EquipRealtimeQuery = {}): Promise<EquipRealtimeListResult> {
+  const result = await postPage<EquipRecord>('/equip/selectRealtimePage', {
+    page: query.page ?? 1,
+    pageSize: query.pageSize ?? 24,
     needWorkshopCascade: true,
-    queryWorkshop: true,
-    queryAttrs: true,
-    ...query,
+    workshopCode: query.workshopCode,
+    name: query.name,
+    selfCode: query.selfCode,
+    type: query.type,
+    state: query.state || '',
   })
-  return result?.records ?? []
+  return {
+    records: result?.records ?? [],
+    total: result?.total ?? 0,
+    totalExact: result?.totalExact !== false,
+  }
+}
+
+/** KPI。条件与列表相同，不带 state。 */
+export function fetchEquipRealtimeCount(query: EquipRealtimeQuery = {}) {
+  return post<EquipCountResult>('/equip/countRealtime', {
+    needWorkshopCascade: true,
+    workshopCode: query.workshopCode ?? null,
+    name: query.name,
+    selfCode: query.selfCode,
+    type: query.type,
+  })
 }
 
 /** GIS 地图：拉取全部匹配设备（非分页），仅返回所属末级场景已标注经纬度的记录 */
