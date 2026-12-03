@@ -28,6 +28,12 @@ Web UI / `flink run` 时，集群进程读不到你本机的环境变量，配�
 flink run -c com.ourexists.omes.stream.equip.EquipRealtimeFlinkJob omes-iomp-flinker/omes-iomp-flinker-equip-flink/target/omes-iomp-flinker-equip-flink-1.0.1-SNAPSHOT.jar --omes.device.flink.local false --RABBITMQ_HOST 127.0.0.1 --RABBITMQ_PORT 5672 --RABBITMQ_USERNAME admin --RABBITMQ_PASSWORD TyY6Df3bZe --RABBITMQ_VHOST / --omes.device.rabbitmq.equip-realtime-queue omes.equip.realtime --omes.device.rabbitmq.equip-notify-create-queue omes.notify.create --omes.device.rabbitmq.equip-stream-persist-change-queue omes.equip.stream.persist.change --omes.device.rabbitmq.equip-stream-persist-state-queue omes.equip.stream.persist.state --omes.device.rabbitmq.equip-stream-persist-collect-queue omes.equip.stream.persist.collect --omes.device.offline-timeout-ms 120000 --omes.device.snapshot-interval-ms 30000 --omes.device.attr-fluctuation-window-ms 90000 --omes.device.attr-fluctuation-slide-ms 5000 --omes.device.flink.enable-checkpointing false --omes.device.flink.checkpoint-interval-ms 10000 --omes.device.flink.checkpoint-timeout-ms 120000 --omes.device.flink.unaligned-checkpoint true --omes.device.flink.aligned-checkpoint-timeout-ms 30000 --omes.device.flink.rmq-prefetch 100 --omes.device.flink.change-detect-ingress-windowed false --omes.device.flink.change-detect-ingress-window-ms 60000 --omes.device.flink.change-detect-ingress-slide-ms 60000
 ```
 
+Program Arguments（Flink 在 Docker、宿主机 RabbitMQ 时主机可改成 `host.docker.internal`）：
+
+```
+--omes.device.flink.local false --RABBITMQ_HOST host.docker.internal --RABBITMQ_PORT 5672 --RABBITMQ_USERNAME admin --RABBITMQ_PASSWORD TyY6Df3bZe --RABBITMQ_VHOST / --omes.device.rabbitmq.equip-realtime-queue omes.equip.realtime --omes.device.rabbitmq.equip-notify-create-queue omes.notify.create --omes.device.rabbitmq.equip-stream-persist-change-queue omes.equip.stream.persist.change --omes.device.rabbitmq.equip-stream-persist-state-queue omes.equip.stream.persist.state --omes.device.rabbitmq.equip-stream-persist-collect-queue omes.equip.stream.persist.collect --omes.device.offline-timeout-ms 120000 --omes.device.snapshot-interval-ms 30000 --omes.device.attr-fluctuation-window-ms 90000 --omes.device.attr-fluctuation-slide-ms 5000 --omes.device.flink.enable-checkpointing false --omes.device.flink.checkpoint-interval-ms 10000 --omes.device.flink.checkpoint-timeout-ms 120000 --omes.device.flink.unaligned-checkpoint true --omes.device.flink.aligned-checkpoint-timeout-ms 30000 --omes.device.flink.rmq-prefetch 100 --omes.device.flink.change-detect-ingress-windowed false --omes.device.flink.change-detect-ingress-window-ms 60000 --omes.device.flink.change-detect-ingress-slide-ms 60000
+```
+
 ## 配置合并顺序
 
 无 `application.yml`。**程序参数** &lt; **JVM `-D`** &lt; **环境变量**（后者覆盖前者）。Web UI 通常只有程序参数。`state-ttl` 默认 `-1` 不要写成程序参数（`-` 会被当成下一个键）；要开启只传正整数分钟。
@@ -37,7 +43,7 @@ flink run -c com.ourexists.omes.stream.equip.EquipRealtimeFlinkJob omes-iomp-fli
 | 程序参数 | 含义 | 这段里的值 |
 |----------|------|------------|
 | `--omes.device.flink.local` | 集群必须为 `false` | `false` |
-| `--RABBITMQ_HOST` | RabbitMQ 主机 | `127.0.0.1` |
+| `--RABBITMQ_HOST` | RabbitMQ 主机 | `host.docker.internal` / `127.0.0.1` |
 | `--RABBITMQ_PORT` | 端口 | `5672` |
 | `--RABBITMQ_USERNAME` | 用户名 | `admin` |
 | `--RABBITMQ_PASSWORD` | 密码 | 生产改掉 |
