@@ -29,8 +29,6 @@ from app.schemas import (
     IngestResult,
     KnowledgeDeleted,
     MessageView,
-    ReindexRequest,
-    ReindexResult,
     SessionCreate,
     SessionCreated,
     SessionView,
@@ -298,19 +296,6 @@ def create_app(
         with bound(request):
             current_operator()
             return ok({"ingested": knowledge.ingest(body.model_dump()), "provider": knowledge.provider_summary()})
-
-    @app.post(
-        "/inspection/ai/knowledge/reindex",
-        tags=[KNOWLEDGE],
-        summary="同步巡检记录到知识库，只替换巡检案例",
-        response_model=ApiResponse[ReindexResult],
-    )
-    def reindex(request: Request, body: ReindexRequest | None = Body(default=None)):
-        with bound(request):
-            current_operator()
-            limit = None if body is None else body.limit
-            indexed = knowledge.reindex(PortalClient(settings.portal_base_url), limit)
-            return ok({"indexed": indexed, "provider": knowledge.provider_summary()})
 
     register_copilot(app, chat, lambda request, producer: _stream(request, settings, producer), bound)
     return app

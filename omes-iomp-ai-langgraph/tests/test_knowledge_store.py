@@ -1,6 +1,5 @@
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
-from langchain_qdrant import QdrantVectorStore
 
 from app.config import Settings
 from app.knowledge import KnowledgeBase
@@ -37,21 +36,7 @@ def test_memory_store_returns_the_closer_chunk(tmp_path):
     assert hits[0]["score"] > 0.9
 
 
-def test_qdrant_store_drops_inspection_points(tmp_path):
-    base = _base("qdrant", tmp_path)
-    base._store = QdrantVectorStore.construct_instance(
-        embedding=base._embeddings(),
-        client_options={"location": ":memory:"},
-        collection_name="kb-test",
-    )
-    base.add_document("巡检", "inspection", "inspection", ["异常振动"])
-    base.add_document("手册", "guide", "manual", ["先断电"])
-    base.clear_inspection()
-    hits = base.search_hits("怎么断电", 5)
-    assert [hit["text"] for hit in hits] == ["先断电"]
-
-
-def test_catalog_is_in_sqlite_and_reindex_keeps_other_cases(tmp_path):
+def test_catalog_keeps_manual_and_inspection_cases(tmp_path):
     settings = Settings(
         internal_key="",
         vector_provider="memory",
@@ -62,39 +47,19 @@ def test_catalog_is_in_sqlite_and_reindex_keeps_other_cases(tmp_path):
     base._embedder = AxisEmbeddings()
     base.add_document("手册", "guide", "manual", ["先断电"])
     base.add_document("旧巡检", "inspection", "inspection", ["旧振动"], "inspection:old")
-    base.add_document("第一次", "inspection", "inspection", ["第一次振动"], "inspection:same")
-
-    class Portal:
-        def post(self, path, body=None, query=None):
-            assert body["pageSize"] == 50
-            assert body["recordTimeStart"]
-            return {"code": 200, "data": [{
-                "id": "same",
-                "equipName": "泵",
-                "equipSelfCode": "P1",
-                "recordTime": "2026-12-01",
-                "score": 80,
-                "items": [{"itemName": "振动", "resultDesc": "偏大", "remark": ""}],
-            }]}
-
-    assert base.reindex(Portal(), 500) == 1
-    titles = [item["title"] for item in base.list_documents()]
-    assert "手册" in titles
-    assert "旧巡检" in titles
-    assert sum("泵" in item for item in titles) == 1
-    hits = base.search_hits("偏大", 5)
-    assert any("偏大" in hit["text"] for hit in hits)
-    assert all("第一次振动" not in hit["text"] for hit in hits)
 
     restored = KnowledgeBase(settings)
     restored._embedder = AxisEmbeddings()
-    assert "手册" in [item["title"] for item in restored.list_documents()]
-    assert "旧巡检" in [item["title"] for item in restored.list_documents()]
+    titles = [item["title"] for item in restored.list_documents()]
+    assert "手册" in titles
+    assert "旧巡检" in titles
     kept = next(item for item in restored.list_documents() if item["title"] == "手册")
     assert restored.delete_document(kept["id"])
     assert all(hit["text"] != "先断电" for hit in restored.search_hits("怎么断电", 5))
     again = KnowledgeBase(settings)
-    assert all(item["title"] != "手册" for item in again.list_documents())
+    titles = [item["title"] for item in again.list_documents()]
+    assert "手册" not in titles
+    assert "旧巡检" in titles
 
 
 def test_delete_opens_the_vector_store_and_drops_by_doc_id(tmp_path):

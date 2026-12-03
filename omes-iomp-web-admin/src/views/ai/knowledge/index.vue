@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import dayjs from 'dayjs'
-import { CommentOutlined, DatabaseOutlined, DeleteOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons-vue'
+import { CommentOutlined, DatabaseOutlined, DeleteOutlined, UploadOutlined } from '@ant-design/icons-vue'
 import { message, Modal } from 'ant-design-vue'
 import TableScrollWrap from '@/components/common/TableScrollWrap.vue'
 import {
@@ -11,7 +11,6 @@ import {
   extractAiKnowledge,
   fetchKnowledgeDocuments,
   ingestAiKnowledge,
-  reindexAiKnowledge,
   type KnowledgeDocument,
   type KnowledgeHit,
 } from '@/api/ai'
@@ -24,8 +23,6 @@ const documents = ref<KnowledgeDocument[]>([])
 const provider = ref('')
 const keyword = ref('')
 const loading = ref(false)
-const syncing = ref(false)
-const syncLimit = ref<number | null>(null)
 
 const ingesting = ref(false)
 const reading = ref(false)
@@ -126,29 +123,6 @@ async function load() {
     // 请求层已提示
   } finally {
     loading.value = false
-  }
-}
-
-function confirmSync() {
-  Modal.confirm({
-    title: t('aiPage.syncConfirm'),
-    content: t('aiPage.syncConfirmContent'),
-    okText: t('aiPage.confirm'),
-    cancelText: t('aiPage.cancel'),
-    onOk: onSync,
-  })
-}
-
-async function onSync() {
-  syncing.value = true
-  try {
-    const result = await reindexAiKnowledge(syncLimit.value || undefined)
-    message.success(t('aiPage.indexed', { count: result.indexed ?? 0 }))
-    await load()
-  } catch {
-    // 请求层已提示
-  } finally {
-    syncing.value = false
   }
 }
 
@@ -285,18 +259,6 @@ onMounted(load)
             <span v-if="providerText">{{ providerText }} · </span>{{ t('aiPage.libraryHint') }}
           </p>
         </div>
-      </div>
-      <div class="ai-kb__bar-actions">
-        <a-input-number
-          v-model:value="syncLimit"
-          class="ai-kb__limit"
-          :min="1"
-          :placeholder="t('aiPage.limit')"
-        />
-        <a-button type="primary" :loading="syncing" @click="confirmSync">
-          <template #icon><ReloadOutlined /></template>
-          {{ t('aiPage.sync') }}
-        </a-button>
       </div>
     </header>
 
@@ -511,7 +473,6 @@ onMounted(load)
   line-height: 1.6;
 }
 
-.ai-kb__bar-actions,
 .ai-kb__actions,
 .ai-kb__row {
   display: flex;
@@ -530,10 +491,6 @@ onMounted(load)
 
 .ai-kb__row--end {
   align-items: flex-end;
-}
-
-.ai-kb__limit {
-  width: 96px;
 }
 
 .ai-kb__topk {

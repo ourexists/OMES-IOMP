@@ -110,9 +110,11 @@ onUnmounted(() => {
         <a-tab-pane key="realtime" :tab="t('equipDetailPage.tabRealtime')">
           <DetailRealtimeTab :equip="equip" :active="activeTab === 'realtime'" />
         </a-tab-pane>
+        <!-- 功能调用暂未开放
         <a-tab-pane key="invoke" :tab="t('equipDetailPage.tabInvoke')">
           <a-empty :description="t('equipDetailPage.invokePlaceholder')" />
         </a-tab-pane>
+        -->
         <a-tab-pane key="log" :tab="t('equipDetailPage.tabLog')">
           <DetailLogTab :equip="equip" :active="activeTab === 'log'" />
         </a-tab-pane>
@@ -126,14 +128,20 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  height: 100%;
   min-height: 0;
+  overflow: hidden;
 }
 
 .equip-detail-page > :first-child {
   flex-shrink: 0;
 }
 
-.detail-tabs-card {
+.equip-detail-page .detail-tabs-card.admin-panel-card {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  overflow: hidden;
   border-radius: 14px;
   border: 1px solid #e8eef5;
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
@@ -142,6 +150,7 @@ onUnmounted(() => {
 .detail-tabs-card :deep(.ant-card-body) {
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   padding-top: 8px;
@@ -158,16 +167,28 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.detail-tabs :deep(.ant-tabs-content-holder) {
-  flex: 1;
+.equip-detail-page .detail-tabs :deep(.ant-tabs-content-holder) {
+  flex: 1 1 0;
   min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
-.detail-tabs :deep(.ant-tabs-content) {
-  height: 100%;
+.equip-detail-page .detail-tabs :deep(.ant-tabs-content) {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  flex-direction: column;
 }
 
-.detail-tabs :deep(.ant-tabs-tabpane) {
-  height: 100%;
+.equip-detail-page .detail-tabs :deep(.ant-tabs-tabpane-active) {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  height: auto;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 </style>

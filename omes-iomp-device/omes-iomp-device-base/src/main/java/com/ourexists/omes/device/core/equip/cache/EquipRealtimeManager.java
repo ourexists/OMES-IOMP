@@ -19,4 +19,15 @@ public interface EquipRealtimeManager {
     List<EquipRealtime> listByGwId(String gwId);
 
     void reload();
+
+    /**
+     * 维护场景、产品编号索引。只在设备新增/修改和 reload 时调用，采集上报不要调用。
+     * previous* 为空表示没有旧成员。
+     */
+    void syncStructureIndex(String previousSelfCode,
+                            String selfCode,
+                            String previousWorkshopCode,
+                            String workshopCode,
+                            String previousProductCode,
+                            String productCode);
 }

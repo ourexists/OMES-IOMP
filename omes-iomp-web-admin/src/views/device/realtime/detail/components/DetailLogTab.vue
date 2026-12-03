@@ -151,12 +151,13 @@ function logRecordRowKey(record: Record<string, unknown>): string {
 }
 
 watch(
-  () => [props.active, props.equip?.selfCode, logTab.value] as const,
-  ([active]) => {
-    if (active) {
-      page.value = 1
-      void loadLogs()
+  () => (props.active ? `${props.equip?.selfCode || ''}:${logTab.value}` : ''),
+  (key, prev) => {
+    if (!key || key === prev) {
+      return
     }
+    page.value = 1
+    void loadLogs()
   },
   { immediate: true },
 )
@@ -220,7 +221,7 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 12px;
-  height: 100%;
+  flex: 1 1 0;
   min-height: 0;
 }
 

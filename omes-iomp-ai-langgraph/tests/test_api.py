@@ -313,7 +313,6 @@ def test_knowledge_ingest_and_extract(tmp_path):
         headers=bare,
         params={"docId": "missing"},
     ).json()["msg"] == "请先登录"
-    assert client.post("/inspection/ai/knowledge/reindex", headers=bare, json={}).json()["msg"] == "请先登录"
     saved = client.post(
         "/inspection/ai/knowledge/ingest",
         headers=headers,

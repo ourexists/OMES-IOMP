@@ -31,6 +31,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
+import org.springframework.util.StringUtils;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -155,14 +156,27 @@ public class EquipViewer implements EquipFeign {
     @Operation(summary = "新增或修改根据id", description = "新增或修改根据id")
     @PostMapping("addOrUpdate")
     public JsonResponseEntity<Boolean> addOrUpdate(@Validated @RequestBody EquipDto dto) {
+        Equip previous = null;
+        if (StringUtils.hasText(dto.getId())) {
+            previous = service.getById(dto.getId());
+        } else if (StringUtils.hasText(dto.getSelfCode())) {
+            previous = service.getBySelfCode(dto.getSelfCode());
+        }
         Equip e = Equip.wrap(dto);
         service.saveOrUpdate(e);
-        EquipRealtime equipRealtime = equipRealtimeManager.get(dto.getSelfCode());
+        EquipRealtime equipRealtime = equipRealtimeManager.get(e.getSelfCode());
         if (equipRealtime == null) {
             equipRealtime = new EquipRealtime();
         }
         BeanUtils.copyProperties(e, equipRealtime);
         equipRealtimeManager.addOrUpdate(equipRealtime);
+        equipRealtimeManager.syncStructureIndex(
+                previous == null ? null : previous.getSelfCode(),
+                e.getSelfCode(),
+                previous == null ? null : previous.getWorkshopCode(),
+                e.getWorkshopCode(),
+                previous == null ? null : previous.getType(),
+                e.getType());
         equipConfigRefreshService.refresh(e);
         return JsonResponseEntity.success(true);
     }

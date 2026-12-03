@@ -7,6 +7,7 @@ package com.ourexists.omes.device.service;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ourexists.era.framework.orm.mybatisplus.service.IMyBatisPlusService;
 import com.ourexists.omes.device.model.EquipPageQuery;
+import com.ourexists.omes.device.model.EquipRealtimeScopeQuery;
 import com.ourexists.omes.device.pojo.Equip;
 
 import java.util.List;
@@ -31,4 +32,12 @@ public interface EquipService extends IMyBatisPlusService<Equip> {
 
     /** 查询关联了指定产品编号的设备 */
     List<Equip> listByProductCodes(List<String> productCodes);
+
+    long countRealtimeScope(EquipRealtimeScopeQuery query);
+
+    Page<Equip> pageRealtimeScope(EquipRealtimeScopeQuery query, int page, int pageSize, boolean searchCount);
+
+    List<String> listRealtimeSelfCodes(EquipRealtimeScopeQuery query, int limit);
+
+    List<Equip> scanRealtimeScope(EquipRealtimeScopeQuery query, String idCursor, int limit);
 }

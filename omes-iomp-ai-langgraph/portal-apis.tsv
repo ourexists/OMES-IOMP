@@ -38,7 +38,6 @@ GET	/inspection/record/selectById	根据ID查询	query id
 GET	/inspection/task/listByPlanId	按计划ID查询任务列表	query planId
 GET	/inspection/task/selectById	根据ID查询	query id
 GET	/inspection/task/statusTypes	任务执行状态枚举（后端统一管理）	
-GET	/inspection/template/itemTypes	巡检项类型枚举	
 GET	/inspection/template/selectById	根据ID查询	query id
 GET	/inspection/template/selectList	模板列表（下拉）	
 GET	/inspection/template/selectWithItems	查询模板及其巡检项	query templateId

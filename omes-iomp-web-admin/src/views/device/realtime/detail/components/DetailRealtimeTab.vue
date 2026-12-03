@@ -17,7 +17,6 @@ import {
 import type { EquipAttrRow } from '@/types/equip-config'
 import { buildGanttRows, capEndDateToNow, type GanttRow } from '../utils/gantt'
 import { resolveGanttSegmentColor } from '@/utils/equip-status'
-import TableScrollWrap from '@/components/common/TableScrollWrap.vue'
 
 const props = defineProps<{
   equip: EquipRecord | null
@@ -31,6 +30,9 @@ const trendRef = ref<HTMLElement | null>(null)
 let runChart: echarts.ECharts | null = null
 let trendChart: echarts.ECharts | null = null
 let resizeObserver: ResizeObserver | null = null
+let trendAttrs: EquipAttrRow[] = []
+let trendPoints: { time?: string; data?: Record<string, unknown> }[] = []
+let trendCols = 0
 
 const loading = ref(false)
 const runHasData = ref(false)
@@ -110,6 +112,92 @@ function clearRunChart() {
 function clearTrendChart() {
   trendChart?.dispose()
   trendChart = null
+  trendAttrs = []
+  trendPoints = []
+  trendCols = 0
+}
+
+function trendColumnCount(count: number, width: number) {
+  if (count <= 1 || width < 720) {
+    return 1
+  }
+  if (count === 2 || width < 1100) {
+    return Math.min(2, count)
+  }
+  return Math.min(3, count)
+}
+
+function applyTrendOption() {
+  if (!trendChart || !trendRef.value || !trendAttrs.length || !trendPoints.length) {
+    return
+  }
+  const width = trendRef.value.clientWidth || trendRef.value.offsetWidth
+  if (width < 40) {
+    return
+  }
+  const cols = trendColumnCount(trendAttrs.length, width)
+  trendCols = cols
+  const rows = Math.ceil(trendAttrs.length / cols)
+  const rowHeight = 208
+  const height = rows * rowHeight
+  if (trendRef.value.style.height !== `${height}px`) {
+    trendRef.value.style.height = `${height}px`
+  }
+  trendChart.resize()
+  const cellW = width / cols
+  const min = capEndDateToNow(range.value[0].toDate()).getTime()
+  const max = capEndDateToNow(range.value[1].toDate()).getTime()
+  const grids = trendAttrs.map((_, index) => {
+    const col = index % cols
+    const row = Math.floor(index / cols)
+    return {
+      left: col * cellW + 56,
+      width: cellW - 72,
+      top: row * rowHeight + 28,
+      height: rowHeight - 56,
+    }
+  })
+  const xAxis = trendAttrs.map((_, index) => ({
+    type: 'time' as const,
+    gridIndex: index,
+    min,
+    max,
+    axisLabel: { hideOverlap: true, fontSize: 11 },
+  }))
+  const yAxis = trendAttrs.map((_, index) => ({
+    type: 'value' as const,
+    gridIndex: index,
+    splitNumber: 3,
+    axisLabel: { hideOverlap: true, fontSize: 11 },
+    splitLine: { lineStyle: { color: '#f1f5f9' } },
+  }))
+  const title = trendAttrs.map((attr, index) => ({
+    text: attr.unit ? `${attr.name} (${attr.unit})` : attr.name,
+    left: (index % cols) * cellW + 8,
+    top: Math.floor(index / cols) * rowHeight + 4,
+    textStyle: { fontSize: 12, fontWeight: 500, color: '#64748b' },
+  }))
+  const series = trendAttrs.map((attr, index) => ({
+    name: attr.name,
+    type: 'line' as const,
+    showSymbol: false,
+    smooth: true,
+    xAxisIndex: index,
+    yAxisIndex: index,
+    data: trendPoints.map((row) => [row.time, row.data?.[attr.name!]]),
+  }))
+  trendChart.setOption(
+    {
+      title,
+      grid: grids,
+      xAxis,
+      yAxis,
+      series,
+      tooltip: { trigger: 'axis', confine: true },
+      axisPointer: { link: [{ xAxisIndex: 'all' }] },
+    },
+    true,
+  )
 }
 
 async function loadRunChart() {
@@ -165,27 +253,10 @@ async function loadTrendChart() {
     return
   }
   await nextTick()
+  trendAttrs = attrs
+  trendPoints = list
   if (!trendChart) initTrendChart()
-  if (!trendChart) return
-  const series = attrs.map((attr, index) => ({
-    name: attr.name,
-    type: 'line' as const,
-    showSymbol: false,
-    smooth: true,
-    xAxisIndex: index,
-    yAxisIndex: index,
-    data: list.map((row) => [row.time, row.data?.[attr.name!]]),
-  }))
-  const grids = attrs.map((_, index) => ({
-    top: `${8 + index * 28}%`,
-    height: '22%',
-    left: '8%',
-    right: '4%',
-  }))
-  const xAxis = attrs.map((_, index) => ({ type: 'time' as const, gridIndex: index }))
-  const yAxis = attrs.map((_, index) => ({ type: 'value' as const, gridIndex: index, splitLine: { show: false } }))
-  trendChart.setOption({ grid: grids, xAxis, yAxis, series, tooltip: { trigger: 'axis' } }, true)
-  trendChart.resize()
+  applyTrendOption()
 }
 
 async function loadCollectTable() {
@@ -241,7 +312,8 @@ function initRunChart() {
         return `${label}<br/>${dayjs(start).format('YYYY-MM-DD HH:mm:ss')} ~ ${dayjs(end).format('YYYY-MM-DD HH:mm:ss')}`
       },
     },
-    xAxis: { type: 'time' },
+    grid: { top: 32, right: 16, bottom: 24, left: 8, containLabel: true },
+    xAxis: { type: 'time', axisLabel: { hideOverlap: true } },
     yAxis: { type: 'category', data: [t('realtimePage.online'), t('realtimePage.run'), t('realtimePage.alarm')] },
     series: [
       {
@@ -255,7 +327,7 @@ function initRunChart() {
           const fill = resolveGanttSegmentColor(type, state as number)
           return {
             type: 'rect',
-            shape: { x: start[0], y: start[1] - 10, width: end[0] - start[0], height: 20 },
+            shape: { x: start[0], y: start[1] - 7, width: end[0] - start[0], height: 14 },
             style: { fill },
           }
         },
@@ -300,6 +372,15 @@ function setupResizeObserver() {
   resizeObserver?.disconnect()
   resizeObserver = new ResizeObserver(() => {
     runChart?.resize()
+    if (!trendRef.value || !trendAttrs.length) {
+      trendChart?.resize()
+      return
+    }
+    const cols = trendColumnCount(trendAttrs.length, trendRef.value.clientWidth)
+    if (cols !== trendCols) {
+      applyTrendOption()
+      return
+    }
     trendChart?.resize()
   })
   if (chartRef.value) {
@@ -311,14 +392,15 @@ function setupResizeObserver() {
 }
 
 watch(
-  () => [props.active, props.equip?.selfCode] as const,
-  ([active]) => {
-    if (active) {
-      void nextTick().then(() => {
-        setupResizeObserver()
-        void reloadAll()
-      })
+  () => (props.active ? props.equip?.selfCode || '' : ''),
+  (sn, prev) => {
+    if (!sn || sn === prev) {
+      return
     }
+    void nextTick().then(() => {
+      setupResizeObserver()
+      void reloadAll()
+    })
   },
   { immediate: true },
 )
@@ -360,57 +442,52 @@ onUnmounted(() => {
       </a-form>
     </div>
 
-    <a-spin :spinning="loading" class="realtime-body">
-    <div v-if="!loading && !runHasData" class="chart-empty">
-      <div class="chart-empty__title">{{ t('equipDetailPage.runTrend') }}</div>
-      <a-empty :description="t('equipDetailPage.runEmpty')" />
-      <p class="chart-empty__hint">{{ t('equipDetailPage.runEmptyHint') }}</p>
-    </div>
-    <div v-else ref="chartRef" class="run-chart" />
-
-    <div v-if="hasCollect" class="collect-block" :class="{ 'is-empty': !loading && !collectHasRows }">
-      <div v-if="!loading && !collectHasRows" class="chart-empty chart-empty--flat">
-        <a-empty :description="t('equipDetailPage.collectEmpty')" />
-      </div>
-      <template v-else>
-        <div ref="trendRef" class="trend-chart" />
-        <div class="table-toolbar">
-          <a-select
-            v-model:value="aggregateInterval"
-            allow-clear
-            size="small"
-            style="width: 160px"
-            :placeholder="t('equipDetailPage.rawData')"
-            :options="[
-              { value: 'MIN30', label: t('equipDetailPage.agg30m') },
-              { value: 'HOUR', label: t('equipDetailPage.aggHour') },
-              { value: 'DAY', label: t('equipDetailPage.aggDay') },
-              { value: 'MONTH', label: t('equipDetailPage.aggMonth') },
-            ]"
-            @change="loadCollectTable"
-          />
+    <div class="realtime-body">
+      <a-spin :spinning="loading">
+        <div v-if="!loading && !runHasData" class="chart-empty">
+          <div class="chart-empty__title">{{ t('equipDetailPage.runTrend') }}</div>
+          <a-empty :description="t('equipDetailPage.runEmpty')" />
+          <p class="chart-empty__hint">{{ t('equipDetailPage.runEmptyHint') }}</p>
         </div>
-        <TableScrollWrap
-          :min-height="160"
-          :refresh-keys="[tableData.length, aggregateInterval]"
-        >
-          <template #default="{ scrollY }">
+        <div v-else ref="chartRef" class="run-chart" />
+
+        <div v-if="hasCollect" class="collect-block" :class="{ 'is-empty': !loading && !collectHasRows }">
+          <div v-if="!loading && !collectHasRows" class="chart-empty chart-empty--flat">
+            <a-empty :description="t('equipDetailPage.collectEmpty')" />
+          </div>
+          <template v-else>
+            <div ref="trendRef" class="trend-chart" />
+            <div class="table-toolbar">
+              <a-select
+                v-model:value="aggregateInterval"
+                allow-clear
+                size="small"
+                style="width: 160px"
+                :placeholder="t('equipDetailPage.rawData')"
+                :options="[
+                  { value: 'MIN30', label: t('equipDetailPage.agg30m') },
+                  { value: 'HOUR', label: t('equipDetailPage.aggHour') },
+                  { value: 'DAY', label: t('equipDetailPage.aggDay') },
+                  { value: 'MONTH', label: t('equipDetailPage.aggMonth') },
+                ]"
+                @change="loadCollectTable"
+              />
+            </div>
             <a-table
               size="small"
               bordered
-              class="scroll-table collect-table"
+              class="collect-table"
               :columns="tableColumns"
               :data-source="tableData"
               :loading="tableLoading"
               :pagination="{ pageSize: 10, showSizeChanger: true }"
-              :scroll="{ x: true, y: scrollY }"
+              :scroll="{ x: true }"
               :locale="{ emptyText: t('equipDetailPage.collectEmpty') }"
             />
           </template>
-        </TableScrollWrap>
-      </template>
+        </div>
+      </a-spin>
     </div>
-    </a-spin>
   </div>
 </template>
 
@@ -419,27 +496,13 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  height: 100%;
+  flex: 1 1 0;
   min-height: 0;
-}
-
-.realtime-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.realtime-body :deep(.ant-spin-container) {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  overflow: hidden;
 }
 
 .toolbar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -450,9 +513,50 @@ onUnmounted(() => {
   border-radius: 12px;
 }
 
+.realtime-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.realtime-body > :deep(.ant-spin-nested-loading) {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.realtime-body > :deep(.ant-spin-nested-loading) > .ant-spin-container {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-x: hidden;
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: #94a3b8 transparent;
+}
+
+.realtime-body > :deep(.ant-spin-nested-loading) > .ant-spin-container::-webkit-scrollbar {
+  width: 8px;
+}
+
+.realtime-body > :deep(.ant-spin-nested-loading) > .ant-spin-container::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 8px;
+}
+
+.realtime-body > :deep(.ant-spin-nested-loading) > .ant-spin-container > * {
+  flex-shrink: 0;
+}
+
 .run-chart {
   flex-shrink: 0;
-  height: 320px;
+  height: 168px;
   background: var(--omes-color-bg-container);
   border: 1px solid #e8eef5;
   border-radius: 12px;
@@ -496,8 +600,6 @@ onUnmounted(() => {
 }
 
 .collect-block {
-  flex: 1;
-  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -513,7 +615,13 @@ onUnmounted(() => {
 
 .trend-chart {
   flex-shrink: 0;
-  height: 280px;
+  width: 100%;
+  min-height: 160px;
+}
+
+.collect-table {
+  flex: none;
+  width: 100%;
 }
 
 .table-toolbar {

@@ -9,6 +9,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ourexists.era.framework.orm.mybatisplus.service.AbstractMyBatisPlusService;
 import com.ourexists.omes.device.mapper.EquipMapper;
 import com.ourexists.omes.device.model.EquipPageQuery;
+import com.ourexists.omes.device.model.EquipRealtimeScopeQuery;
 import com.ourexists.omes.device.pojo.Equip;
 import com.ourexists.omes.device.pojo.GwBinding;
 import com.ourexists.omes.device.pojo.Workshop;
@@ -98,5 +99,76 @@ public class EquipServiceImpl extends AbstractMyBatisPlusService<EquipMapper, Eq
             return new ArrayList<>();
         }
         return list(new LambdaQueryWrapper<Equip>().in(Equip::getType, productCodes));
+    }
+
+    @Override
+    public long countRealtimeScope(EquipRealtimeScopeQuery query) {
+        if (scopeMiss(query)) {
+            return 0;
+        }
+        return count(scopeWrapper(query, false));
+    }
+
+    @Override
+    public Page<Equip> pageRealtimeScope(EquipRealtimeScopeQuery query, int page, int pageSize, boolean searchCount) {
+        if (scopeMiss(query)) {
+            return new Page<>(page, pageSize, 0);
+        }
+        Page<Equip> mpPage = new Page<>(page, pageSize);
+        mpPage.setSearchCount(searchCount);
+        return page(mpPage, scopeWrapper(query, true));
+    }
+
+    @Override
+    public List<String> listRealtimeSelfCodes(EquipRealtimeScopeQuery query, int limit) {
+        if (scopeMiss(query) || limit <= 0) {
+            return new ArrayList<>();
+        }
+        LambdaQueryWrapper<Equip> wrapper = scopeWrapper(query, false);
+        wrapper.select(Equip::getSelfCode);
+        wrapper.last("limit " + limit);
+        List<Equip> rows = list(wrapper);
+        List<String> codes = new ArrayList<>(rows.size());
+        for (Equip row : rows) {
+            if (row != null && StringUtils.hasText(row.getSelfCode())) {
+                codes.add(row.getSelfCode());
+            }
+        }
+        return codes;
+    }
+
+    @Override
+    public List<Equip> scanRealtimeScope(EquipRealtimeScopeQuery query, String idCursor, int limit) {
+        if (scopeMiss(query) || limit <= 0) {
+            return new ArrayList<>();
+        }
+        LambdaQueryWrapper<Equip> wrapper = scopeWrapper(query, true);
+        wrapper.lt(StringUtils.hasText(idCursor), Equip::getId, idCursor);
+        wrapper.last("limit " + limit);
+        return list(wrapper);
+    }
+
+    private boolean scopeMiss(EquipRealtimeScopeQuery query) {
+        if (query == null) {
+            return true;
+        }
+        if (query.getWorkshopCodes() != null && query.getWorkshopCodes().isEmpty()) {
+            return true;
+        }
+        return query.getSelfCodes() != null && query.getSelfCodes().isEmpty();
+    }
+
+    private LambdaQueryWrapper<Equip> scopeWrapper(EquipRealtimeScopeQuery query, boolean orderById) {
+        LambdaQueryWrapper<Equip> wrapper = new LambdaQueryWrapper<Equip>()
+                .select(Equip::getId, Equip::getName, Equip::getSelfCode, Equip::getType, Equip::getWorkshopCode)
+                .eq(StringUtils.hasText(query.getSelfCode()), Equip::getSelfCode, query.getSelfCode())
+                .eq(StringUtils.hasText(query.getType()), Equip::getType, query.getType())
+                .like(StringUtils.hasText(query.getName()), Equip::getName, query.getName())
+                .in(!CollectionUtils.isEmpty(query.getWorkshopCodes()), Equip::getWorkshopCode, query.getWorkshopCodes())
+                .in(!CollectionUtils.isEmpty(query.getSelfCodes()), Equip::getSelfCode, query.getSelfCodes());
+        if (orderById) {
+            wrapper.orderByDesc(Equip::getId);
+        }
+        return wrapper;
     }
 }

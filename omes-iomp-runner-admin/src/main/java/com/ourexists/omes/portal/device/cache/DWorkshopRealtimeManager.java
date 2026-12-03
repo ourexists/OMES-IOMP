@@ -49,6 +49,9 @@ public class DWorkshopRealtimeManager implements WorkshopRealtimeManager {
      */
     private static final String WORKSHOP_DATA_SYNC_LOCK_KEY = "omes:workshop_rt:data_sync";
 
+    // shortcut: 固定租约 600s、不续期；全量 reload 超过此时长会丢锁，再加大
+    private static final long DATA_SYNC_LOCK_LEASE_SECONDS = 600;
+
     @Value("${omes.device.workshop-data-sync-lock-wait-seconds:30}")
     private long workshopDataSyncLockWaitSeconds;
 
@@ -247,7 +250,7 @@ public class DWorkshopRealtimeManager implements WorkshopRealtimeManager {
         RLock lock = redissonClient.getLock(WORKSHOP_DATA_SYNC_LOCK_KEY);
         boolean locked;
         try {
-            locked = lock.tryLock(0, -1, TimeUnit.SECONDS);
+            locked = lock.tryLock(0, DATA_SYNC_LOCK_LEASE_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("reload workshop realtime interrupted while acquiring Redisson lock");
@@ -372,7 +375,7 @@ public class DWorkshopRealtimeManager implements WorkshopRealtimeManager {
     private void withWorkshopDataSyncMutation(Runnable action) {
         RLock lock = redissonClient.getLock(WORKSHOP_DATA_SYNC_LOCK_KEY);
         try {
-            if (!lock.tryLock(workshopDataSyncLockWaitSeconds, -1, TimeUnit.SECONDS)) {
+            if (!lock.tryLock(workshopDataSyncLockWaitSeconds, DATA_SYNC_LOCK_LEASE_SECONDS, TimeUnit.SECONDS)) {
                 throw new BusinessException("车间实时缓存繁忙，请稍后重试");
             }
         } catch (InterruptedException e) {

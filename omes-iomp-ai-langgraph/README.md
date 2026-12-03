@@ -15,7 +15,7 @@
 | `app/knowledge` | 知识库入库、检索和文件解析 |
 | `app/toolkits` | 查询、分组、图和文件。写文件走 ToolNode |
 | `app/chart.py` | ECharts option。领域代理的 `chart_file` 和工具包都用它 |
-| `app/portal.py` | 门户目录和 HTTP。领域代理、告警分析、知识库重建索引用它 |
+| `app/portal.py` | 门户目录和 HTTP。领域代理、告警分析用它 |
 
 ## 编排
 
@@ -23,16 +23,32 @@
 
 ```mermaid
 flowchart TD
+    subgraph kit [app/toolkits]
+        analyzePkg[analyze 分组与异常]
+        echarts[chart generate_echarts]
+        tools[ToolNode]
+        docPkg[document]
+        png[chart generate_matplotlib]
+        db[database 只读 SQL]
+        readerPkg[reader]
+        db -.->|挂在节点上，告警回答不调用| tools
+        readerPkg -.->|挂在节点上，告警回答不调用| tools
+    end
     msg[用户消息] --> chat[app/chat ChatService]
     chat --> who{固定执行器 id}
     who -->|default 或普通对话| alarm{is_alarm_analysis}
     alarm -->|是| lane[app/analysis]
     lane --> page[告警分页]
-    page --> calc[分组与 ECharts]
-    calc --> file{要文件}
-    file -->|Excel PDF Word PPT PNG| tools[ToolNode]
-    tools --> blocks[写出 blocks]
-    file -->|否| blocks
+    page --> analyzePkg
+    analyzePkg --> echarts
+    echarts --> file{要文件}
+    file -->|否| blocks[写出 blocks]
+    file -->|Excel PDF Word PPT PNG| invoke[invoke_tools]
+    invoke --> tools
+    tools --> docPkg
+    tools --> png
+    docPkg --> blocks
+    png --> blocks
     blocks --> stop[结束]
     subgraph main [主图]
         startNode[START] --> route[route]
@@ -53,6 +69,7 @@ flowchart TD
         production --> endNode
         knowledge --> endNode
     end
+    main -.->|要图时 chart_file| echarts
     alarm -->|否| startNode
     who -->|固定 id| device
     who -->|固定 id| alarmAgent

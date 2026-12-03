@@ -122,12 +122,3 @@ class IngestRequest(BaseModel):
 class IngestResult(BaseModel):
     ingested: int
     provider: str | None = None
-
-
-class ReindexRequest(BaseModel):
-    limit: int | None = Field(None, description="同步的巡检记录条数，默认 50")
-
-
-class ReindexResult(BaseModel):
-    indexed: int
-    provider: str | None = None

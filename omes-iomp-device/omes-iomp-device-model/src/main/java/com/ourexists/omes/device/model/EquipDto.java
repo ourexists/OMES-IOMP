@@ -78,4 +78,7 @@ public class EquipDto extends BaseDto {
 
     private List<String> alarmTexts;
 
+    /** 属性总数。实时列表只回前 4 条 attrs，用它显示「还有更多」。 */
+    private Integer attrTotal;
+
 }

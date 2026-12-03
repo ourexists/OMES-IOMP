@@ -113,14 +113,6 @@ export function deleteKnowledgeDocument(docId: string) {
   )
 }
 
-export function reindexAiKnowledge(limit?: number) {
-  return post<{ indexed: number; provider?: string }>(
-    '/inspection/ai/knowledge/reindex',
-    limit && limit > 0 ? { limit } : {},
-    { timeout: AI_TIMEOUT },
-  )
-}
-
 export function extractAiKnowledge(file: File) {
   const form = new FormData()
   form.append('file', file)

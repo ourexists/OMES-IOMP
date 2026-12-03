@@ -7,6 +7,8 @@ import com.ourexists.omes.device.core.equip.cache.*;
 import com.ourexists.omes.device.feign.EquipFeign;
 import com.ourexists.omes.device.model.EquipDto;
 import com.ourexists.omes.device.model.EquipPageQuery;
+import com.ourexists.omes.device.pojo.Equip;
+import com.ourexists.omes.device.service.EquipService;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
@@ -14,6 +16,7 @@ import org.redisson.api.RedissonClient;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.data.redis.core.RedisTemplate;
@@ -41,6 +44,14 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
     @Autowired
     private EquipFeign equipFeign;
 
+    @Lazy
+    @Autowired
+    private WorkshopChainCache workshopChainCache;
+
+    @Lazy
+    @Autowired
+    private EquipService equipService;
+
     @Autowired
     private RedisCacheValueConverter cacheValueConverter;
 
@@ -49,33 +60,36 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
 
     private static final String EQUIP_DATA_SYNC_LOCK_KEY = "omes:equip_rt:data_sync";
 
+    // shortcut: 固定租约 600s、不续期；全量 reload 超过此时长会丢锁，再加大
+    private static final long DATA_SYNC_LOCK_LEASE_SECONDS = 600;
+
     @Value("${omes.device.equip-data-sync-lock-wait-seconds:30}")
     private long equipDataSyncLockWaitSeconds;
 
     private static String equipRedisCacheName(String tenantId) {
-        return "{" + tenantId + "}equip_realtime_" + tenantId;
+        return EquipRealtimeRedisKeys.cacheName(tenantId);
     }
 
     private static final int RELOAD_PAGE_SIZE = 500;
 
     private static String idToSnIndexKey(String tenantId) {
-        return "{" + tenantId + "}omes:equip_rt:id2sn";
+        return EquipRealtimeRedisKeys.idToSn(tenantId);
     }
 
     private static String gwToSnSetKey(String tenantId, String gwId) {
-        return "{" + tenantId + "}omes:equip_rt:gw2sn:" + gwId;
+        return EquipRealtimeRedisKeys.gwToSn(tenantId, gwId);
     }
 
     private static String stateOnlineZsetKey(String tenantId) {
-        return "{" + tenantId + "}omes:equip_rt:z_online";
+        return EquipRealtimeRedisKeys.online(tenantId);
     }
 
     private static String stateRunZsetKey(String tenantId) {
-        return "{" + tenantId + "}omes:equip_rt:z_run";
+        return EquipRealtimeRedisKeys.run(tenantId);
     }
 
     private static String stateAlarmZsetKey(String tenantId) {
-        return "{" + tenantId + "}omes:equip_rt:z_alarm";
+        return EquipRealtimeRedisKeys.alarm(tenantId);
     }
 
     private static int stateFlag01(Integer state) {
@@ -140,6 +154,12 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
             String gwId = resolveGwId(er);
             boolean sremGw = StringUtils.hasText(gwId);
             String gwKey = sremGw ? gwToSnSetKey(tenantId, gwId) : idHash;
+            String productCode = null;
+            Equip row = equipService.getBySelfCode(sn);
+            if (row != null) {
+                productCode = row.getType();
+            }
+            replaceStructure(tenantId, sn, er.getWorkshopCode(), null, productCode, null);
             EquipRealtimeRedisLua.executeRemove(
                     redisTemplate,
                     Arrays.asList(
@@ -148,7 +168,11 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
                             gwKey,
                             stateOnlineZsetKey(tenantId),
                             stateRunZsetKey(tenantId),
-                            stateAlarmZsetKey(tenantId)),
+                            stateAlarmZsetKey(tenantId),
+                            EquipRealtimeRedisKeys.offline(tenantId),
+                            EquipRealtimeRedisKeys.runUi(tenantId),
+                            EquipRealtimeRedisKeys.stopUi(tenantId),
+                            EquipRealtimeRedisKeys.alarmUi(tenantId)),
                     er.getId(),
                     sn,
                     sremGw);
@@ -208,7 +232,7 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
         RLock lock = redissonClient.getLock(EQUIP_DATA_SYNC_LOCK_KEY);
         boolean locked;
         try {
-            locked = lock.tryLock(0, -1, TimeUnit.SECONDS);
+            locked = lock.tryLock(0, DATA_SYNC_LOCK_LEASE_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.warn("reload equip realtime interrupted while acquiring Redisson lock");
@@ -252,6 +276,7 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
 
     private void putReloadBatch(List<EquipDto> equipDtos, Set<String> tenantsIdIndexReset) {
         Map<String, Map<String, EquipRealtime>> equipRealtimeMap = new HashMap<>();
+        Map<String, String> productCodeByTenantSn = new HashMap<>();
         for (EquipDto equipDto : equipDtos) {
             String tid = equipDto.getTenantId();
             if (tid != null && tenantsIdIndexReset.add(tid)) {
@@ -260,10 +285,16 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
                             redisTemplate,
                             equipRedisCacheName(tid) + "::*",
                             idToSnIndexKey(tid),
-                            "{" + tid + "}omes:equip_rt:gw2sn:*",
+                            EquipRealtimeRedisKeys.gwPattern(tid),
                             stateOnlineZsetKey(tid),
                             stateRunZsetKey(tid),
-                            stateAlarmZsetKey(tid));
+                            stateAlarmZsetKey(tid),
+                            EquipRealtimeRedisKeys.offline(tid),
+                            EquipRealtimeRedisKeys.runUi(tid),
+                            EquipRealtimeRedisKeys.stopUi(tid),
+                            EquipRealtimeRedisKeys.alarmUi(tid),
+                            EquipRealtimeRedisKeys.workshopPattern(tid),
+                            EquipRealtimeRedisKeys.typePattern(tid));
                 } catch (Exception ex) {
                     log.error("reload: atomic clear tenant redis failed tid={}; stale equip/index may remain", tid, ex);
                 }
@@ -318,6 +349,7 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
             equipRealtime.setRunState(-1);
             equipRealtime.setAlarmState(-1);
             r.put(equipDto.getSelfCode(), equipRealtime);
+            productCodeByTenantSn.put(equipDto.getTenantId() + "\0" + equipDto.getSelfCode(), equipDto.getType());
         }
         for (Map.Entry<String, Map<String, EquipRealtime>> entry : equipRealtimeMap.entrySet()) {
             String tenantKey = entry.getKey();
@@ -325,6 +357,7 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
                 String sn = snEntry.getKey();
                 EquipRealtime rt = snEntry.getValue();
                 luaReloadUpsertEquip(tenantKey, sn, rt);
+                replaceStructure(tenantKey, sn, null, rt.getWorkshopCode(), null, productCodeByTenantSn.get(tenantKey + "\0" + sn));
             }
         }
     }
@@ -336,23 +369,7 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
         String kMain = equipCacheRedisKey(tenantId, sn);
         String kOldGw = sremOldGw ? gwToSnSetKey(tenantId, oldGw) : idHash;
         String kNewGw = saddNewGw ? gwToSnSetKey(tenantId, newGw) : idHash;
-        String kOnline = stateOnlineZsetKey(tenantId);
-        String kRun = stateRunZsetKey(tenantId);
-        String kAlarm = stateAlarmZsetKey(tenantId);
-        EquipRealtimeRedisLua.executeUpsert(
-                redisTemplate,
-                Arrays.asList(kMain, idHash, kOldGw, kNewGw, kOnline, kRun, kAlarm),
-                rt,
-                rt.getId(),
-                sn,
-                sremOldGw,
-                saddNewGw,
-                stateFlag01(rt.getOnlineState()),
-                millisOrNow(rt.getOnlineChangeTime()),
-                stateFlag01(rt.getRunState()),
-                millisOrNow(rt.getRunChangeTime()),
-                stateFlag01(rt.getAlarmState()),
-                millisOrNow(rt.getAlarmChangeTime()));
+        executeStateUpsert(tenantId, sn, rt, EquipRealtimeRedisLua.upsertKeys(kMain, idHash, kOldGw, kNewGw, tenantId), sremOldGw, saddNewGw);
     }
 
     private void luaReloadUpsertEquip(String tenantId, String sn, EquipRealtime rt) {
@@ -361,29 +378,98 @@ public class DEquipRealtimeManager implements EquipRealtimeManager {
         String kMain = equipCacheRedisKey(tenantId, sn);
         String newGw = resolveGwId(rt);
         String kNewGw = saddNewGw ? gwToSnSetKey(tenantId, newGw) : idHash;
-        String kOnline = stateOnlineZsetKey(tenantId);
-        String kRun = stateRunZsetKey(tenantId);
-        String kAlarm = stateAlarmZsetKey(tenantId);
+        executeStateUpsert(tenantId, sn, rt, EquipRealtimeRedisLua.upsertKeys(kMain, idHash, idHash, kNewGw, tenantId), false, saddNewGw);
+    }
+
+    private void executeStateUpsert(String tenantId, String sn, EquipRealtime rt, List<String> keys, boolean sremOldGw, boolean saddNewGw) {
+        long onlineScore = millisOrNow(rt.getOnlineChangeTime());
+        long runScore = millisOrNow(rt.getRunChangeTime());
+        long alarmScore = millisOrNow(rt.getAlarmChangeTime());
         EquipRealtimeRedisLua.executeUpsert(
                 redisTemplate,
-                Arrays.asList(kMain, idHash, idHash, kNewGw, kOnline, kRun, kAlarm),
+                keys,
                 rt,
                 rt.getId(),
                 sn,
-                false,
+                sremOldGw,
                 saddNewGw,
                 stateFlag01(rt.getOnlineState()),
-                millisOrNow(rt.getOnlineChangeTime()),
+                onlineScore,
                 stateFlag01(rt.getRunState()),
-                millisOrNow(rt.getRunChangeTime()),
+                runScore,
                 stateFlag01(rt.getAlarmState()),
-                millisOrNow(rt.getAlarmChangeTime()));
+                alarmScore,
+                EquipRealtimeIndexRules.as01(EquipRealtimeIndexRules.inOffline(rt.getOnlineState())),
+                onlineScore,
+                EquipRealtimeIndexRules.as01(EquipRealtimeIndexRules.inRunUi(rt.getOnlineState(), rt.getRunState())),
+                runScore,
+                EquipRealtimeIndexRules.as01(EquipRealtimeIndexRules.inStopUi(rt.getOnlineState(), rt.getRunState())),
+                runScore,
+                EquipRealtimeIndexRules.as01(EquipRealtimeIndexRules.inAlarmUi(rt.getOnlineState(), rt.getAlarmState())),
+                alarmScore);
+    }
+
+    @Override
+    public void syncStructureIndex(String previousSelfCode, String selfCode, String previousWorkshopCode, String workshopCode, String previousProductCode, String productCode) {
+        withEquipDataSyncMutation(() -> {
+            String tenantId = UserContext.getTenant().getTenantId();
+            if (StringUtils.hasText(previousSelfCode) && !previousSelfCode.equals(selfCode)) {
+                replaceStructure(tenantId, previousSelfCode, previousWorkshopCode, null, previousProductCode, null);
+                replaceStructure(tenantId, selfCode, null, workshopCode, null, productCode);
+                return;
+            }
+            replaceStructure(tenantId, selfCode, previousWorkshopCode, workshopCode, previousProductCode, productCode);
+        });
+    }
+
+    private void replaceStructure(String tenantId, String selfCode, String oldWorkshop, String newWorkshop, String oldType, String newType) {
+        if (!StringUtils.hasText(selfCode)) {
+            return;
+        }
+        List<String> removeKeys = new ArrayList<>();
+        List<String> addKeys = new ArrayList<>();
+        List<String> oldWorkshops = structureWorkshopKeys(tenantId, oldWorkshop);
+        List<String> newWorkshops = structureWorkshopKeys(tenantId, newWorkshop);
+        for (String key : oldWorkshops) {
+            if (!newWorkshops.contains(key)) {
+                removeKeys.add(key);
+            }
+        }
+        addKeys.addAll(newWorkshops);
+        if (!Objects.equals(oldType, newType) && StringUtils.hasText(oldType)) {
+            removeKeys.add(EquipRealtimeRedisKeys.type(tenantId, oldType));
+        }
+        if (StringUtils.hasText(newType)) {
+            addKeys.add(EquipRealtimeRedisKeys.type(tenantId, newType));
+        }
+        removeKeys.removeAll(addKeys);
+        if (removeKeys.isEmpty() && addKeys.isEmpty()) {
+            return;
+        }
+        List<String> keys = new ArrayList<>(removeKeys.size() + addKeys.size());
+        keys.addAll(removeKeys);
+        keys.addAll(addKeys);
+        EquipRealtimeRedisLua.executeStructure(stringRedisTemplate, keys, selfCode, removeKeys.size());
+    }
+
+    private List<String> structureWorkshopKeys(String tenantId, String workshopSelfCode) {
+        if (!StringUtils.hasText(workshopSelfCode)) {
+            return List.of();
+        }
+        List<String> ancestors = workshopChainCache.get().ancestorSelfCodes(workshopSelfCode);
+        List<String> keys = new ArrayList<>(ancestors.size());
+        for (String ancestor : ancestors) {
+            if (StringUtils.hasText(ancestor)) {
+                keys.add(EquipRealtimeRedisKeys.workshop(tenantId, ancestor));
+            }
+        }
+        return keys;
     }
 
     private void withEquipDataSyncMutation(Runnable action) {
         RLock lock = redissonClient.getLock(EQUIP_DATA_SYNC_LOCK_KEY);
         try {
-            if (!lock.tryLock(equipDataSyncLockWaitSeconds, -1, TimeUnit.SECONDS)) {
+            if (!lock.tryLock(equipDataSyncLockWaitSeconds, DATA_SYNC_LOCK_LEASE_SECONDS, TimeUnit.SECONDS)) {
                 throw new BusinessException("设备实时缓存繁忙，请稍后重试");
             }
         } catch (InterruptedException e) {

@@ -17,6 +17,7 @@ import com.ourexists.omes.device.pojo.WorkshopConfigCollect;
 import com.ourexists.omes.device.pojo.WorkshopConfigMeta2d;
 import com.ourexists.omes.device.pojo.WorkshopConfigScada;
 import com.ourexists.omes.device.service.WorkshopAssignService;
+import com.ourexists.omes.device.service.WorkshopChangeListener;
 import com.ourexists.omes.device.service.WorkshopConfigCollectService;
 import com.ourexists.omes.device.service.WorkshopConfigMeta2dService;
 import com.ourexists.omes.device.service.WorkshopConfigScadaService;
@@ -42,6 +43,9 @@ public class WorkshopViewer implements WorkshopFeign {
 
     @Autowired
     private WorkshopService service;
+
+    @Autowired(required = false)
+    private List<WorkshopChangeListener> workshopChangeListeners;
 
     @Autowired
     private WorkshopAssignService assignService;
@@ -127,6 +131,7 @@ public class WorkshopViewer implements WorkshopFeign {
             dto.setCode(TreeUtil.generateCode(dto.getPcode(), otherMaxCode));
         }
         service.addOrUpdate(dto);
+        notifyWorkshopChanged();
         return JsonResponseEntity.success(true);
     }
 
@@ -145,7 +150,17 @@ public class WorkshopViewer implements WorkshopFeign {
     public JsonResponseEntity<Boolean> delete(@Validated @RequestBody IdsDto idsDto) {
 
         service.delete(idsDto.getIds());
+        notifyWorkshopChanged();
         return JsonResponseEntity.success(true);
+    }
+
+    private void notifyWorkshopChanged() {
+        if (workshopChangeListeners == null) {
+            return;
+        }
+        for (WorkshopChangeListener listener : workshopChangeListeners) {
+            listener.onWorkshopChanged();
+        }
     }
 
     @Operation(summary = "场景SCADA配置", description = "场景SCADA配置")

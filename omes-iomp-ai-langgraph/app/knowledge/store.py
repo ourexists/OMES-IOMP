@@ -6,7 +6,6 @@ import threading
 import time
 import uuid
 import zipfile
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from xml.sax.saxutils import unescape
 
@@ -144,21 +143,6 @@ class KnowledgeBase:
                     self._indexed.discard(item.id)
         return view
 
-    def clear_inspection(self) -> None:
-        with self._lock:
-            ids = [doc["id"] for doc in self._docs.values() if doc["source"] == "inspection"]
-            chunk_ids = []
-            for doc_id in ids:
-                doc = self._docs.pop(doc_id)
-                chunk_ids.extend(doc["chunkIds"])
-                for chunk_id in doc["chunkIds"]:
-                    self._plain.pop(chunk_id, None)
-                    self._indexed.discard(chunk_id)
-                self._forget_doc(doc_id)
-        self._drop(chunk_ids)
-        if self.settings.vector_provider == "qdrant":
-            self._drop_qdrant_source("inspection")
-
     def search_hits(self, question: str, top_k: int) -> list[dict]:
         if question is None or not str(question).strip():
             return []
@@ -184,32 +168,11 @@ class KnowledgeBase:
             raise BusinessError("没有可入库的内容")
         return len(docs)
 
-    def reindex(self, client, limit: int | None) -> int:
-        size = 50 if limit is None or limit <= 0 else min(int(limit), 50)
-        end = datetime.now(timezone(timedelta(hours=8)))
-        start = end - timedelta(days=7)
-        body = {"page": 1, "pageSize": size, "recordTimeStart": start.strftime("%Y-%m-%d %H:%M:%S")}
-        response = client.post("/inspection/record/selectByPage", body)
-        from app.portal import data_of
-        records = data_of(response) or []
-        if not isinstance(records, list):
-            records = []
-        indexed = 0
-        for record in records:
-            text = _record_text(record)
-            if not text.strip():
-                continue
-            record_id = str(record.get("id") or "").strip() if isinstance(record, dict) else ""
-            doc_id = f"inspection:{record_id}" if record_id else None
-            if self.add_document(_record_title(record), "inspection", "inspection", [text], doc_id) is not None:
-                indexed += 1
-        return indexed
-
     def ask(self, question: str, top_k: int | None) -> dict:
         limit = self.settings.top_k if top_k is None or top_k <= 0 else top_k
         hits = self.search_hits(question, limit)
         if not hits:
-            return {"answer": "知识库暂无可匹配内容。可以先写入资料，或从巡检记录同步。", "references": []}
+            return {"answer": "知识库暂无可匹配内容。可以先写入资料。", "references": []}
         context = []
         for index, hit in enumerate(hits, start=1):
             title = hit.get("title") or ""
@@ -389,22 +352,6 @@ class KnowledgeBase:
         if ids:
             store.delete(ids)
 
-    def _drop_qdrant_source(self, source: str) -> None:
-        # shortcut: points written before the LangChain store kept source at the top level, re-ingest to read them
-        try:
-            store = self._vector_store()
-            from qdrant_client import models
-
-            store.client.delete(
-                collection_name=store.collection_name,
-                points_selector=models.Filter(should=[
-                    models.FieldCondition(key="metadata.source", match=models.MatchValue(value=source)),
-                    models.FieldCondition(key="source", match=models.MatchValue(value=source)),
-                ]),
-            )
-        except Exception:
-            return
-
 
 def _open_catalog(path):
     file = Path(path)
@@ -513,33 +460,6 @@ def _document_title(body: dict, first: str) -> str:
         if trimmed and not trimmed.startswith("来源:") and not trimmed.startswith("段落序号:"):
             return trimmed[:40]
     return "未命名资料"
-
-
-def _record_title(record: dict) -> str:
-    name = str(record.get("equipName") or "").strip()
-    code = str(record.get("equipSelfCode") or "").strip()
-    if name and code:
-        title = f"{name} {code}"
-    else:
-        title = name or code or "巡检记录"
-    return title[:80]
-
-
-def _record_text(record) -> str:
-    if not isinstance(record, dict):
-        return ""
-    lines = [
-        f"设备: {_record_title(record)}",
-        f"巡检时间: {record.get('recordTime') or '-'}",
-        f"分值: {'-' if record.get('score') is None else record.get('score')}",
-    ]
-    for item in record.get("items") or []:
-        if not isinstance(item, dict):
-            continue
-        lines.append(
-            f"- 项目: {item.get('itemName')}, 结果: {item.get('resultDesc')}, 备注: {item.get('remark')}"
-        )
-    return "\n".join(lines)
 
 
 def _extension(filename: str | None) -> str:

@@ -73,19 +73,37 @@ function mergeControlValues(configControls: EquipControlRow[], realtimeControls?
   }))
 }
 
+const configAttrs = ref<EquipAttrRow[]>([])
+const configControls = ref<EquipControlRow[]>([])
+let configEquipId = ''
+
+function applyRealtimeValues() {
+  mergeAttrValues(configAttrs.value, props.equip?.attrs)
+  mergeControlValues(configControls.value, props.equip?.controls)
+}
+
 async function loadConfig() {
-  if (!props.equipId) {
+  const id = props.equipId
+  if (!id) {
     return
   }
-  configLoading.value = true
+  const firstLoad = configEquipId !== id
+  if (firstLoad) {
+    configLoading.value = true
+  }
   try {
-    const binding = await fetchEquipConfig(props.equipId)
-    const configAttrs = binding?.config?.attrs || []
-    const configControls = binding?.config?.controls || []
-    mergeAttrValues(configAttrs, props.equip?.attrs)
-    mergeControlValues(configControls, props.equip?.controls)
+    const binding = await fetchEquipConfig(id)
+    if (id !== props.equipId) {
+      return
+    }
+    configAttrs.value = binding?.config?.attrs || []
+    configControls.value = binding?.config?.controls || []
+    configEquipId = id
+    applyRealtimeValues()
   } finally {
-    configLoading.value = false
+    if (firstLoad) {
+      configLoading.value = false
+    }
   }
 }
 
@@ -150,11 +168,20 @@ async function writeAnalog(ctrl: EquipControlRow, idx: number) {
 }
 
 watch(
-  () => [props.equipId, props.equip?.id, props.equip?.attrs, props.equip?.controls] as const,
+  () => props.equipId,
   () => {
     void loadConfig()
   },
   { immediate: true },
+)
+
+watch(
+  () => props.equip,
+  () => {
+    if (configEquipId && configEquipId === props.equipId) {
+      applyRealtimeValues()
+    }
+  },
 )
 </script>
 
