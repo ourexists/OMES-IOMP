@@ -7,19 +7,19 @@
     <sql id="bucketStartExpr">
         <choose>
             <when test="bucketMode == 'MIN30'">
-                (date_trunc('hour', c.time) + (interval '1 minute' * (floor(date_part('minute', c.time) / 30.0) * 30)::integer))
+                time_bucket('30 minutes', c.time)
             </when>
             <when test="bucketMode == 'HOUR'">
-                date_trunc('hour', c.time)
+                time_bucket('1 hour', c.time)
             </when>
             <when test="bucketMode == 'DAY'">
-                date_trunc('day', c.time)
+                time_bucket('1 day', c.time)
             </when>
             <when test="bucketMode == 'MONTH'">
-                date_trunc('month', c.time)
+                time_bucket('1 month', c.time)
             </when>
             <otherwise>
-                date_trunc('hour', c.time)
+                time_bucket('1 hour', c.time)
             </otherwise>
         </choose>
     </sql>

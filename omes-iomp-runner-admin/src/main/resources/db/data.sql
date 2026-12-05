@@ -2122,11 +2122,40 @@ CREATE TABLE "public"."t_workshop_collect" (
   "tenant_id" varchar(20) COLLATE "pg_catalog"."default",
   "workshop_id" varchar(20) COLLATE "pg_catalog"."default",
   "data" jsonb,
-  "time" timestamp(6),
-  CONSTRAINT "t_workshop_collect_pkey" PRIMARY KEY ("id")
+  "time" timestamp(6) NOT NULL
 )
 ;
 COMMENT ON COLUMN "public"."t_workshop_collect"."workshop_id" IS '场景id';
 COMMENT ON COLUMN "public"."t_workshop_collect"."data" IS '采集数据';
 COMMENT ON COLUMN "public"."t_workshop_collect"."time" IS '采集时间';
 COMMENT ON TABLE "public"."t_workshop_collect" IS '场景采集';
+
+-- 设备/场景采集与状态记录：按时间列做 Timescale hypertable（已有库由 EquipTimeSeriesSchema 启动时补齐）
+SELECT create_hypertable('public.t_equip_state_snapshot', 'time', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE, migrate_data => TRUE);
+SELECT create_hypertable('public.t_equip_collect', 'time', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE, migrate_data => TRUE);
+SELECT create_hypertable('public.t_workshop_collect', 'time', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE, migrate_data => TRUE);
+SELECT create_hypertable('public.t_equip_record_online', 'start_time', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE, migrate_data => TRUE);
+SELECT create_hypertable('public.t_equip_record_run', 'start_time', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE, migrate_data => TRUE);
+SELECT create_hypertable('public.t_equip_record_alarm', 'start_time', chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE, migrate_data => TRUE);
+CREATE INDEX IF NOT EXISTS idx_t_equip_state_snapshot_sn_time ON public.t_equip_state_snapshot (sn, time DESC);
+CREATE INDEX IF NOT EXISTS idx_t_equip_state_snapshot_online_time_sn ON public.t_equip_state_snapshot (time, sn) WHERE online_state = 1;
+CREATE INDEX IF NOT EXISTS idx_t_equip_collect_sn_time ON public.t_equip_collect (sn, time DESC);
+CREATE INDEX IF NOT EXISTS idx_t_workshop_collect_workshop_time ON public.t_workshop_collect (workshop_id, time DESC);
+CREATE INDEX IF NOT EXISTS idx_t_equip_record_online_sn_start ON public.t_equip_record_online (sn, start_time DESC);
+CREATE INDEX IF NOT EXISTS idx_t_equip_record_online_sn_event ON public.t_equip_record_online (sn, event_id);
+CREATE INDEX IF NOT EXISTS idx_t_equip_record_run_sn_start ON public.t_equip_record_run (sn, start_time DESC);
+CREATE INDEX IF NOT EXISTS idx_t_equip_record_run_sn_event ON public.t_equip_record_run (sn, event_id);
+CREATE INDEX IF NOT EXISTS idx_t_equip_record_alarm_sn_start ON public.t_equip_record_alarm (sn, start_time DESC);
+CREATE INDEX IF NOT EXISTS idx_t_equip_record_alarm_sn_event ON public.t_equip_record_alarm (sn, event_id);
+ALTER TABLE public.t_equip_state_snapshot SET (timescaledb.compress, timescaledb.compress_segmentby = 'sn', timescaledb.compress_orderby = 'time DESC');
+ALTER TABLE public.t_equip_collect SET (timescaledb.compress, timescaledb.compress_segmentby = 'sn', timescaledb.compress_orderby = 'time DESC');
+ALTER TABLE public.t_workshop_collect SET (timescaledb.compress, timescaledb.compress_segmentby = 'workshop_id', timescaledb.compress_orderby = 'time DESC');
+ALTER TABLE public.t_equip_record_online SET (timescaledb.compress, timescaledb.compress_segmentby = 'sn', timescaledb.compress_orderby = 'start_time DESC');
+ALTER TABLE public.t_equip_record_run SET (timescaledb.compress, timescaledb.compress_segmentby = 'sn', timescaledb.compress_orderby = 'start_time DESC');
+ALTER TABLE public.t_equip_record_alarm SET (timescaledb.compress, timescaledb.compress_segmentby = 'sn', timescaledb.compress_orderby = 'start_time DESC');
+SELECT add_compression_policy('public.t_equip_state_snapshot', INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('public.t_equip_collect', INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('public.t_workshop_collect', INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('public.t_equip_record_online', INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('public.t_equip_record_run', INTERVAL '7 days', if_not_exists => TRUE);
+SELECT add_compression_policy('public.t_equip_record_alarm', INTERVAL '7 days', if_not_exists => TRUE);
