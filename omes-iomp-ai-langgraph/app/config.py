@@ -39,20 +39,25 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("SPRING_AI_OPENAI_API_KEY", "DMR_API_KEY"),
     )
     base_url: str = Field(
-        "http://localhost:11434/v1",
-        validation_alias=AliasChoices("SPRING_AI_OPENAI_BASE_URL", "DMR_BASE_URL"),
+        _shared_db("ollama_base_url", "http://localhost:11434/v1"),
+        validation_alias=AliasChoices(
+            "ollama_base_url",
+            "OLLAMA_BASE_URL",
+            "SPRING_AI_OPENAI_BASE_URL",
+            "DMR_BASE_URL",
+        ),
     )
     chat_model: str = Field(
-        "qwen3.5:4b",
-        validation_alias=AliasChoices("SPRING_AI_OPENAI_CHAT_MODEL", "DMR_CHAT_MODEL"),
+        _shared_db("ollama_chat_model", "qwen3.5:4b"),
+        validation_alias=AliasChoices("ollama_chat_model", "SPRING_AI_OPENAI_CHAT_MODEL", "DMR_CHAT_MODEL"),
     )
     embed_model: str = Field(
-        "granite-embedding:278m",
-        validation_alias=AliasChoices("SPRING_AI_OPENAI_EMBEDDING_MODEL", "DMR_EMBED_MODEL"),
+        _shared_db("ollama_embed_model", "granite-embedding:278m"),
+        validation_alias=AliasChoices("ollama_embed_model", "SPRING_AI_OPENAI_EMBEDDING_MODEL", "DMR_EMBED_MODEL"),
     )
     portal_base_url: str = Field(
-        "http://127.0.0.1:10010",
-        validation_alias=AliasChoices("AI_PORTAL_BASE_URL"),
+        _shared_db("portal_base_url", "http://127.0.0.1:10010"),
+        validation_alias=AliasChoices("portal_base_url", "AI_PORTAL_BASE_URL"),
     )
     portal_tsv: Path = Field(DEFAULT_TSV, validation_alias=AliasChoices("PORTAL_APIS_TSV"))
     internal_key: str = Field(
