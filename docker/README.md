@@ -6,9 +6,8 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| [docker-compose.yml](docker-compose.yml) | PostgreSQL、Redis、RabbitMQ，以及 app profile 下的 Admin、AI、SAS、Web、Mock 和两个模型 |
+| [docker-compose.yml](docker-compose.yml) | PostgreSQL、Redis、RabbitMQ，以及 app profile 下的 Admin、AI、SAS、Web、Mock |
 | [docker.ps1](docker.ps1) / [docker.sh](docker.sh) | Windows / Bash 构建、启动、停止入口 |
-| [pull-models.ps1](pull-models.ps1) / [pull-models.sh](pull-models.sh) | 提前拉取对话模型和向量模型 |
 | [.env.example](.env) | Compose 环境变量模板 |
 | [admin/Dockerfile](admin/Dockerfile) | Admin JAR 镜像 |
 | [sas/Dockerfile](sas/Dockerfile) | SAS JAR 镜像 |
@@ -71,6 +70,6 @@ IDEA 的 `.run/` 配置已同步新路径，Dockerfile 构建 context 为仓库�
 
 Admin、SAS 通过 `host.docker.internal` 访问中间件与互相调用（见各服务 properties 中的 `db_*` / `REDIS_*` / `OMES_ADMIN_URL`），Web Nginx 通过 `host.docker.internal:9400` 访问 SAS。部署主机需支持该地址并开放对应端口；修改 SAS 宿主机映射端口时，同步调整 Nginx upstream。
 
-AI 在同一网络里访问 `postgres:5432` 和 `admin:10010`。知识库向量用这套 PostgreSQL 的 pgvector。数据库账号仍读挂载的 `config/ai.properties`，Compose 只覆盖主机名 `DB_HOST`。SAS 的 `OMES_AI_URL` 在 Compose 里设为 `http://ai:10012`，容器内不再走 properties 里的 `127.0.0.1`。对话模型和向量模型写在 Compose 的 `models` 里，`up` 时由 Docker Model Runner 拉起，上下文 16384。想提前拉取时用 `pull-models.ps1` 或 `pull-models.sh`。Control 和 Flink 作业仍见各模块文档。
+AI 在同一网络里访问 `postgres:5432` 和 `admin:10010`。知识库向量用这套 PostgreSQL 的 pgvector。数据库账号仍读挂载的 `config/ai.properties`，Compose 只覆盖主机名 `DB_HOST`。SAS 的 `OMES_AI_URL` 在 Compose 里设为 `http://ai:10012`，容器内不再走 properties 里的 `127.0.0.1`。对话和向量走宿主机已启动的 Ollama，地址是 `http://host.docker.internal:11434/v1`，默认模型是 `qwen3.5:4b` 和 `granite-embedding:278m`（可用 `OLLAMA_CHAT_MODEL`、`OLLAMA_EMBED_MODEL` 覆盖）。端口保持 11434，服务才会用 Ollama 原生客户端。Control 和 Flink 作业仍见各模块文档。
 
 在线客服使用单独的 WuKongIM，编排在 [im/docker-compose.yml](im/docker-compose.yml)。在 `docker/im` 里执行 `docker compose up -d`。这边的 `down` 不会删除 WuKongIM 的卷。宿主机只监听 `127.0.0.1:5001`；Web Nginx 用 `/wkim/` 同源反代该地址。

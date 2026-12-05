@@ -109,21 +109,21 @@ services:
     image: omes-ai:${OMES_IMAGE_TAG:-latest}
     container_name: omes-ai
     restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       TZ: Asia/Shanghai
       DB_HOST: postgres:5432
       AI_PORTAL_BASE_URL: http://admin:10010
+      # 端口必须是 11434，进程才会走 Ollama 原生客户端；/v1 兼容接口会丢掉 num_ctx
+      SPRING_AI_OPENAI_BASE_URL: http://host.docker.internal:11434/v1
+      SPRING_AI_OPENAI_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-qwen3.5:4b}
+      SPRING_AI_OPENAI_EMBEDDING_MODEL: ${OLLAMA_EMBED_MODEL:-granite-embedding:278m}
     ports:
       - "${AI_PORT:-10012}:10012"
     volumes:
       - ../config:/config:ro
       - omes-ai-data:/app/data
-    models:
-      chat:
-        endpoint_var: SPRING_AI_OPENAI_BASE_URL
-        model_var: SPRING_AI_OPENAI_CHAT_MODEL
-      embed:
-        model_var: SPRING_AI_OPENAI_EMBEDDING_MODEL
     networks:
       - omes-net
     profiles:
@@ -208,10 +208,3 @@ volumes:
   omes-admin-log:
   omes-sas-log:
   omes-ai-data:
-
-models:
-  chat:
-    model: ${DMR_CHAT_MODEL:-ai/qwen3}
-    context_size: 16384
-  embed:
-    model: ${DMR_EMBED_MODEL:-ai/granite-embedding-multilingual}

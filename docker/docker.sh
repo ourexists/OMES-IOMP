@@ -51,8 +51,7 @@ case "$cmd" in
       compose --profile app up -d
     fi
     compose ps
-    echo "Web :8080 | SAS :9400 | Admin :10010 | AI :10012 | Mock → host EMQX :1883 | RabbitMQ mgmt :15672"
-    echo "Models come up with the app profile. Pull ahead: bash docker/pull-models.sh"
+    echo "Web :8080 | SAS :9400 | Admin :10010 | AI :10012 → host Ollama :11434 | Mock → host EMQX :1883 | RabbitMQ mgmt :15672"
     ;;
   down)
     compose --profile app down

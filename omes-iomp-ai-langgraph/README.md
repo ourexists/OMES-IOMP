@@ -208,7 +208,7 @@ sequenceDiagram
 
 ## Docker
 
-镜像是 [docker/ai/Dockerfile](../docker/ai/Dockerfile)。`.\docker\docker.ps1 up` 会带上本服务，以及 Compose 里的对话模型和向量模型。容器内数据库主机是 `postgres:5432`，门户是 `http://admin:10010`。账号口令仍读仓库 `config/ai.properties`。SAS 在 Compose 里把 `OMES_AI_URL` 设为 `http://ai:10012`。单独构建和模型名称见 [docker 部署模块](../docker/README.md)。
+镜像是 [docker/ai/Dockerfile](../docker/ai/Dockerfile)。`.\docker\docker.ps1 up` 会带上本服务。容器内数据库主机是 `postgres:5432`，门户是 `http://admin:10010`，模型走宿主机 Ollama `http://host.docker.internal:11434/v1`（默认 `qwen3.5:4b`、`granite-embedding:278m`）。账号口令仍读仓库 `config/ai.properties`。SAS 在 Compose 里把 `OMES_AI_URL` 设为 `http://ai:10012`。单独构建见 [docker 部署模块](../docker/README.md)。
 
 ## 启动
 

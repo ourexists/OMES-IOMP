@@ -1,5 +1,5 @@
 # Compose / IDEA：Build context = 仓库根目录
-# 口令读挂载的 /config/ai.properties；主机、门户、向量库和模型由 Compose 注入
+# 口令读挂载的 /config/ai.properties；数据库主机、门户和宿主机 Ollama 由 Compose 注入
 
 FROM python:3.12-slim-bookworm
 
