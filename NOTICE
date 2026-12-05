@@ -1,8 +1,9 @@
 OMES IOMP
 Copyright (C) 2025 ChengPeng
 
-Licensed under the Apache License, Version 2.0.
+Licensed under the GNU Affero General Public License v3.0 only.
 See LICENSE for the full license text.
+SPDX-License-Identifier: AGPL-3.0-only
 
 Additional copyright and attribution notices are retained in individual files.
 Third-party components remain subject to their own licenses and notices.

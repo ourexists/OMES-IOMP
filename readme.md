@@ -2,7 +2,7 @@
 
 面向工业现场的设备运营和生产执行。场景、产品型号、网关和设备只建一次；实时监视、组态、巡检和生产订单都引用这套档案。仓库总览见 [上级 README](../README.md)，页面走查见 [管理端介绍](管理端介绍.md)。
 
-自有代码、文档和配置采用 [Apache-2.0](LICENSE)。
+自有代码、文档和配置采用 [AGPL-3.0-only](LICENSE)。
 
 ![平台架构](架构图.png)
 
@@ -178,9 +178,9 @@ Linux / macOS 使用 `bash docker/docker.sh` 和相同子命令。脚本读取 `
 
 ## 开源协议
 
-本项目自有代码、文档和配置采用 [Apache License 2.0](LICENSE)（SPDX：`Apache-2.0`）。版权归属见 [NOTICE](NOTICE) 和各文件中的原始声明。第三方依赖、内置组件及另有声明的文件遵循各自许可证，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目自有代码、文档和配置采用 [GNU Affero General Public License v3.0](LICENSE)（SPDX：`AGPL-3.0-only`）。版权归属见 [NOTICE](NOTICE) 和各文件中的原始声明。第三方依赖、内置组件及另有声明的文件遵循各自许可证，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-允许在遵守协议的前提下使用、修改、分发和商业使用。分发时附带许可证副本，保留适用的版权、归属和 NOTICE，修改过的文件标明变更。软件按现状提供。Era 使用 AGPL-3.0，与本目录的 Apache-2.0 不同，分发包含 Era 的作品时同时遵守该许可证。
+可以在遵守本许可证的前提下使用、修改和分发，包括收费分发。以源码或二进制分发时须附带本许可证副本，并按 AGPL-3.0 提供对应源代码；修改后通过网络向用户提供服务时，须向这些用户提供对应源代码。修改过的文件应标明变更，并保留适用的版权与归属声明。软件按现状提供，不提供担保。Era 同样采用 AGPL-3.0，分发包含 Era 的作品时一并遵守该许可证。
 
 ## 交流与支持
 
