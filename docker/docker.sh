@@ -21,10 +21,11 @@ case "$cmd" in
     }
     if [[ "${SKIP_MVN:-0}" != "1" ]]; then
       echo "==> mvn package"
-      mvn -pl omes-iomp-runner-admin,omes-iomp-runner-sas,omes-iomp-mock -am clean package -DskipTests
+      mvn -pl omes-iomp-runner-admin,omes-iomp-runner-sas,omes-iomp-mock,omes-iomp-flinker/omes-iomp-flinker-equip-boot,omes-iomp-flinker/omes-iomp-flinker-workshop-boot -am clean package -DskipTests
     fi
-    for module in omes-iomp-runner-admin omes-iomp-runner-sas omes-iomp-mock; do
-      jars=("$module"/target/"$module"-*.jar)
+    for module in omes-iomp-runner-admin omes-iomp-runner-sas omes-iomp-mock omes-iomp-flinker/omes-iomp-flinker-equip-boot omes-iomp-flinker/omes-iomp-flinker-workshop-boot; do
+      leaf="${module##*/}"
+      jars=("$module"/target/"$leaf"-*.jar)
       [[ ${#jars[@]} -eq 1 && -f "${jars[0]}" ]] || { echo "Expected one executable JAR in $module/target; run a clean build"; exit 1; }
     done
 
@@ -51,7 +52,7 @@ case "$cmd" in
       compose --profile app up -d
     fi
     compose ps
-    echo "Web :8080 | SAS :9400 | Admin :10010 | AI :10012 → host Ollama :11434 | Mock → host EMQX :1883 | RabbitMQ mgmt :15672"
+    echo "Web :8080 | SAS :9400 | Admin :10010 | AI :10012 → host Ollama :11434 | Mock → host EMQX :1883 | RabbitMQ mgmt :15672 | Flinker workshop WebUI :10019"
     ;;
   down)
     compose --profile app down

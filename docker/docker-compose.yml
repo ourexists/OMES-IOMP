@@ -1,4 +1,4 @@
-# OMES stack: postgres / redis / rabbitmq (+ admin / ai / sas / web / mock via profile "app")
+# OMES stack: postgres / redis / rabbitmq (+ admin / ai / sas / web / mock / flinker boots via profile "app")
 # .\docker.ps1 | ./docker.sh   →  build | up [infra] | down
 
 name: omes
@@ -48,6 +48,7 @@ services:
     ports:
       - "10018:8081"
     command: jobmanager
+    restart: unless-stopped
     environment:
       - JOB_MANAGER_RPC_ADDRESS=jobmanager
   #      - FLINK_PROPERTIES=jobmanager.memory.process.size=1600m
@@ -57,9 +58,16 @@ services:
     depends_on:
       - jobmanager
     command: taskmanager
+    restart: unless-stopped
     environment:
       - JOB_MANAGER_RPC_ADDRESS=jobmanager
       - TASK_MANAGER_NUMBER_OF_TASK_SLOTS=4
+      # HashMap 状态走 JVM heap，默认 1728m 进程里 task heap 只有约 384MB。
+      # 1 万台设备 × 90s/5s 滑动窗口会在一分钟内打满，进程退出后 JobManager 没有 slot。
+      - |
+        FLINK_PROPERTIES=
+        taskmanager.memory.process.size: 4096m
+        taskmanager.memory.managed.fraction: 0.05
 
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
@@ -183,6 +191,62 @@ services:
     profiles:
       - app
 
+  flinker-equip:
+    build:
+      context: ..
+      dockerfile: docker/flinker-equip/Dockerfile
+    image: omes-flinker-equip:${OMES_IMAGE_TAG:-latest}
+    container_name: omes-flinker-equip
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      TZ: Asia/Shanghai
+      JAVA_TOOL_OPTIONS: "${FLINKER_EQUIP_JAVA_OPTS:--Xms512m -Xmx1536m}"
+      RABBITMQ_HOST: ${RABBITMQ_HOST:-rabbitmq}
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-admin}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-TyY6Df3bZe}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
+    volumes:
+      - omes-flinker-equip-log:/app/log
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - omes-net
+    profiles:
+      - app
+
+  flinker-workshop:
+    build:
+      context: ..
+      dockerfile: docker/flinker-workshop/Dockerfile
+    image: omes-flinker-workshop:${OMES_IMAGE_TAG:-latest}
+    container_name: omes-flinker-workshop
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      TZ: Asia/Shanghai
+      JAVA_TOOL_OPTIONS: "${FLINKER_WORKSHOP_JAVA_OPTS:--Xms256m -Xmx1024m}"
+      RABBITMQ_HOST: ${RABBITMQ_HOST:-rabbitmq}
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-admin}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-TyY6Df3bZe}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
+    ports:
+      - "${FLINKER_WORKSHOP_WEBUI_PORT:-10019}:8081"
+    volumes:
+      - omes-flinker-workshop-log:/app/log
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - omes-net
+    profiles:
+      - app
+
 networks:
   omes-net:
     driver: bridge
@@ -194,3 +258,5 @@ volumes:
   omes-admin-log:
   omes-sas-log:
   omes-ai-data:
+  omes-flinker-equip-log:
+  omes-flinker-workshop-log:

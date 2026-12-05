@@ -90,3 +90,7 @@ IDE：主类同上，VM options 用上面那组；Program arguments 用下面整
 | `OMES_FLINK_LOCAL_PARALLELISM` | `omes.workshop.flink.local.parallelism` | 本地并行度 | `1` |
 | `OMES_FLINK_LOCAL_WEBUI` | `omes.workshop.flink.local.webui` | 本地 Web UI | `true` |
 | `OMES_FLINK_STATE_TTL_MINUTES_WORKSHOP_COLLECT_SNAPSHOT` | `omes.workshop.flink.state-ttl-minutes.collect-snapshot` | TTL（`-1` 关闭） | `-1` |
+
+## Docker
+
+镜像 [docker/flinker-workshop/Dockerfile](../../docker/flinker-workshop/Dockerfile)，Compose 服务 `flinker-workshop`（app profile）。说明见 [docker/README.md](../../docker/README.md)。容器内 RabbitMQ 主机默认是编排里的 `rabbitmq`。本地 Dashboard 在容器 `8081`，宿主机默认 `10019`（`FLINKER_WORKSHOP_WEBUI_PORT`）。日志在卷 `omes-flinker-workshop-log`。`.\docker\docker.ps1 build` 会打这个 JAR 并构建镜像。

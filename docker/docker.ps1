@@ -46,11 +46,17 @@ switch ($Command) {
         }
         if (-not $SkipMaven) {
             Write-Host "==> mvn package"
-            mvn -pl omes-iomp-runner-admin,omes-iomp-runner-sas,omes-iomp-mock -am clean package -DskipTests
+            mvn -pl omes-iomp-runner-admin,omes-iomp-runner-sas,omes-iomp-mock,omes-iomp-flinker/omes-iomp-flinker-equip-boot,omes-iomp-flinker/omes-iomp-flinker-workshop-boot -am clean package -DskipTests
             if ($LASTEXITCODE -ne 0) { throw "Maven failed" }
         }
-        foreach ($module in @('omes-iomp-runner-admin', 'omes-iomp-runner-sas', 'omes-iomp-mock')) {
-            $jars = @(Get-ChildItem "$module/target/$module-*.jar" -ErrorAction SilentlyContinue)
+        foreach ($module in @(
+                'omes-iomp-runner-admin',
+                'omes-iomp-runner-sas',
+                'omes-iomp-mock',
+                'omes-iomp-flinker/omes-iomp-flinker-equip-boot',
+                'omes-iomp-flinker/omes-iomp-flinker-workshop-boot')) {
+            $leaf = Split-Path $module -Leaf
+            $jars = @(Get-ChildItem "$module/target/$leaf-*.jar" -ErrorAction SilentlyContinue)
             if ($jars.Count -ne 1) { throw "Expected one executable JAR in $module/target; run a clean build" }
         }
 
@@ -85,7 +91,7 @@ switch ($Command) {
             Invoke-Compose --profile app up -d
         }
         Invoke-Compose ps
-        Write-Host "Web :8080 | SAS :9400 | Admin :10010 | AI :10012 → host Ollama :11434 | Mock → host EMQX :1883 | RabbitMQ mgmt :15672"
+        Write-Host "Web :8080 | SAS :9400 | Admin :10010 | AI :10012 → host Ollama :11434 | Mock → host EMQX :1883 | RabbitMQ mgmt :15672 | Flinker workshop WebUI :10019"
     }
     "down" {
         Invoke-Compose --profile app down

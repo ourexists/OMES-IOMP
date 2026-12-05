@@ -162,7 +162,7 @@ Dockerfile、Compose 和脚本在 [docker](docker/README.md)。在 `omes-iomp` �
 .\docker\docker.ps1 down
 ```
 
-Linux / macOS 使用 `bash docker/docker.sh` 和相同子命令。脚本读取 `omes-iomp` 根目录的 `.env`；该文件不存在时，从 `docker` 目录的环境变量模板复制。模板文件名以 [docker/README.md](docker/README.md) 为准。Compose 的 app profile 包含 PostgreSQL、Redis、RabbitMQ、Admin、AI、SAS、Web 和 Mock，默认映射 Web `8080`、SAS `9400`、Admin `10010`、AI `10012`。Mock 不映射端口，向宿主机 EMQX 的 `1883` 发布。Flink 作业和 WuKongIM 不在这组服务里。客服编排见 [docker/im](docker/im/README.md)。
+Linux / macOS 使用 `bash docker/docker.sh` 和相同子命令。脚本读取 `omes-iomp` 根目录的 `.env`；该文件不存在时，从 `docker` 目录的环境变量模板复制。模板文件名以 [docker/README.md](docker/README.md) 为准。Compose 的 app profile 包含 PostgreSQL、Redis、RabbitMQ、Admin、AI、SAS、Web、Mock，以及设备流、场景流的内嵌 Flink。默认映射 Web `8080`、SAS `9400`、Admin `10010`、AI `10012`、场景流 Dashboard `10019`。设备流不映射端口。Mock 不映射端口，向宿主机 EMQX 的 `1883` 发布。提交到集群的 Flink 作业和 WuKongIM 不在这组服务里。客服编排见 [docker/im](docker/im/README.md)。
 
 ## 相关文档
 

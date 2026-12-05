@@ -109,3 +109,7 @@ IDE：主类同上，VM options 用上面那组；Program arguments 用下面「
 | `OMES_FLINK_CHANGE_DETECT_INGRESS_WINDOWED` | 变化检测入口窗口 | `false` |
 | `OMES_FLINK_CHANGE_DETECT_INGRESS_WINDOW_MS` | 窗口长度 | `60000` |
 | `OMES_FLINK_CHANGE_DETECT_INGRESS_SLIDE_MS` | 滑动步长 | `60000` |
+
+## Docker
+
+镜像 [docker/flinker-equip/Dockerfile](../../docker/flinker-equip/Dockerfile)，Compose 服务 `flinker-equip`（app profile）。说明见 [docker/README.md](../../docker/README.md)。容器内 RabbitMQ 主机默认是编排里的 `rabbitmq`，日志在卷 `omes-flinker-equip-log`。本进程没有 HTTP 端口。`.\docker\docker.ps1 build` 会打这个 JAR 并构建镜像。
