@@ -20,7 +20,7 @@ services:
     volumes:
       - omes-pg-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-omes}"]
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER:-postgres}", "-d", "${POSTGRES_DB:-omes}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -91,7 +91,7 @@ services:
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
-      JAVA_OPTS: ${ADMIN_JAVA_OPTS:--Xms512m -Xmx1024m}
+      JAVA_TOOL_OPTIONS: "${ADMIN_JAVA_OPTS:--Xms512m -Xmx1024m}"
     ports:
       - "${ADMIN_PORT:-10010}:10010"
     volumes:
@@ -143,7 +143,7 @@ services:
         condition: service_healthy
     environment:
       TZ: Asia/Shanghai
-      JAVA_OPTS: ${SAS_JAVA_OPTS:--Xms256m -Xmx512m}
+      JAVA_TOOL_OPTIONS: "${SAS_JAVA_OPTS:--Xms256m -Xmx512m}"
       OMES_AI_URL: http://ai:10012
     ports:
       - "${SAS_PORT:-9400}:9400"
@@ -185,7 +185,7 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       TZ: Asia/Shanghai
-      JAVA_OPTS: ${MOCK_JAVA_OPTS:--Xms128m -Xmx256m}
+      JAVA_TOOL_OPTIONS: "${MOCK_JAVA_OPTS:--Xms128m -Xmx256m}"
       OMES_MOCK_BROKER: ${OMES_MOCK_BROKER:-tcp://host.docker.internal:1883}
       OMES_MOCK_TOPIC: ${OMES_MOCK_TOPIC:-omes/mock/equip}
       OMES_MOCK_COUNT: ${OMES_MOCK_COUNT:-10000}

@@ -12,13 +12,13 @@ WORKDIR /app
 
 COPY omes-iomp-runner-sas/target/omes-iomp-runner-sas-*.jar /app/app.jar
 
-ENV JAVA_OPTS="-Xms256m -Xmx512m" \
+ENV JAVA_TOOL_OPTIONS="-Xms256m -Xmx512m" \
     TZ=Asia/Shanghai \
     SPRING_PROFILES_ACTIVE=prod
 
 EXPOSE 9400
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=5 \
-  CMD curl -fsS http://127.0.0.1:9400/health || exit 1
+  CMD ["curl", "-fsS", "http://127.0.0.1:9400/health"]
 
-ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -Duser.timezone=GMT+08 -jar /app/app.jar"]
+ENTRYPOINT ["java", "-Duser.timezone=GMT+08", "-jar", "/app/app.jar"]

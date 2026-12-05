@@ -1,0 +1,5 @@
+# 这些文件会在 Linux 容器里被 shell 或 Nginx 解析。固定 LF，避免 Windows 检出带上 CR 后出现语法错误。
+docker/** text eol=lf
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.Dockerfile text eol=lf

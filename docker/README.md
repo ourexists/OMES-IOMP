@@ -40,7 +40,9 @@ bash docker/docker.sh down
 SKIP_MVN=1 SKIP_WEB=1 bash docker/docker.sh build
 ```
 
-脚本根据自身路径定位仓库，可从其他工作目录通过完整路径调用。首次使用且根目录 `.env` 不存在时，从本目录模板复制；已有 `.env` 保持不变。Admin、SAS 挂载根目录 `config/` 到容器 `/app/config`，业务配置分别读 `admin.properties` / `sas.properties`（Compose 只保留端口与 `JAVA_OPTS`）。AI 把同一目录挂到 `/config`，读 `ai.properties`。
+脚本根据自身路径定位仓库，可从其他工作目录通过完整路径调用。首次使用且根目录 `.env` 不存在时，从本目录模板复制；已有 `.env` 保持不变。Admin、SAS 挂载根目录 `config/` 到容器 `/app/config`，业务配置分别读 `admin.properties` / `sas.properties`。内存参数来自 `.env` 的 `ADMIN_JAVA_OPTS` / `SAS_JAVA_OPTS`，Compose 写入 `JAVA_TOOL_OPTIONS`，由 JVM 直接读取。AI 把同一目录挂到 `/config`，读 `ai.properties`。
+
+`docker/` 和 shell 脚本在仓库里固定为 LF。Windows 检出或把目录拷到 Linux 时如果带上 CRLF，容器里的 shell、健康检查和 Nginx 会把行尾的 `\r` 当成语法错误。
 
 `build` 先用 Maven 构建 Admin、SAS 和 Mock，再在仓库内 `omes-iomp-web-admin` 安装依赖并构建 `dist/`，最后构建镜像。前端构建使用空 `VITE_SAS_BASE_URL` 以支持同源代理；该步骤只运行 Vite，不包含类型检查。后端需要可用的 Era 依赖。跳过构建时，每个后端 target 目录必须有且仅有一个匹配的 JAR，前端需已有 `dist/index.html`。
 
