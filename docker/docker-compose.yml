@@ -136,11 +136,6 @@ services:
     image: omes-sas:${OMES_IMAGE_TAG:-latest}
     container_name: omes-sas
     restart: unless-stopped
-    depends_on:
-      admin:
-        condition: service_healthy
-      ai:
-        condition: service_healthy
     environment:
       TZ: Asia/Shanghai
       JAVA_TOOL_OPTIONS: "${SAS_JAVA_OPTS:--Xms256m -Xmx512m}"
@@ -162,9 +157,6 @@ services:
     image: omes-web:${OMES_IMAGE_TAG:-latest}
     container_name: omes-web
     restart: unless-stopped
-    depends_on:
-      sas:
-        condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
