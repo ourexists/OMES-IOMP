@@ -57,11 +57,26 @@ let alarmLock = false
 let alarmKey = ''
 
 const selectedWorkshop = ref<WorkshopNode | null>(null)
+const MOTION_MS = 640
+const COUNT_FIELDS = ['total', 'online', 'offline', 'alarm', 'run', 'stopped'] as const
+
 const countLoading = ref(false)
 const todayLoading = ref(false)
 const trendLoading = ref(false)
 const alarmLoading = ref(false)
+const countsReady = ref(false)
+const todayReady = ref(false)
+const trendReady = ref(false)
+const alarmReady = ref(false)
 const counts = shallowRef<EquipCountResult>({})
+const displayCounts = ref<EquipCountResult>({})
+const displayTodayPeak = ref<number | null>(null)
+const displayWeekPeak = ref<number | null>(null)
+const displayAlarmTotal = ref(0)
+const countMotion = { id: 0 }
+const todayPeakMotion = { id: 0 }
+const weekPeakMotion = { id: 0 }
+const alarmMotion = { id: 0 }
 const countLock = ref(false)
 const todayLock = ref(false)
 const trendLock = ref(false)
@@ -86,7 +101,114 @@ function percent(part: number, total: number) {
 }
 
 function formatCount(value?: number) {
-  return (value ?? 0).toLocaleString()
+  return Math.round(value ?? 0).toLocaleString()
+}
+
+function reducedMotion() {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function cancelMotion(holder: { id: number }) {
+  if (holder.id) {
+    cancelAnimationFrame(holder.id)
+    holder.id = 0
+  }
+}
+
+function tweenScalar(holder: { id: number }, from: number, to: number, write: (value: number) => void) {
+  cancelMotion(holder)
+  if (reducedMotion() || from === to) {
+    write(to)
+    return
+  }
+  write(from)
+  const start = performance.now()
+  const tick = (now: number) => {
+    const progress = Math.min(1, (now - start) / MOTION_MS)
+    const eased = 1 - (1 - progress) ** 3
+    write(from + (to - from) * eased)
+    holder.id = progress < 1 ? requestAnimationFrame(tick) : 0
+  }
+  holder.id = requestAnimationFrame(tick)
+}
+
+function countSignature(source: EquipCountResult) {
+  return COUNT_FIELDS.map((key) => source[key] ?? 0).join(',')
+}
+
+function animateCounts(target: EquipCountResult) {
+  const from = COUNT_FIELDS.map((key) => displayCounts.value[key] ?? 0)
+  const to = COUNT_FIELDS.map((key) => target[key] ?? 0)
+  cancelMotion(countMotion)
+  const write = (values: number[]) => {
+    const next: EquipCountResult = {}
+    COUNT_FIELDS.forEach((key, index) => {
+      next[key] = values[index]
+    })
+    displayCounts.value = next
+  }
+  if (reducedMotion() || from.every((value, index) => value === to[index])) {
+    write(to)
+    return
+  }
+  const start = performance.now()
+  const tick = (now: number) => {
+    const progress = Math.min(1, (now - start) / MOTION_MS)
+    const eased = 1 - (1 - progress) ** 3
+    write(from.map((value, index) => value + (to[index] - value) * eased))
+    countMotion.id = progress < 1 ? requestAnimationFrame(tick) : 0
+  }
+  countMotion.id = requestAnimationFrame(tick)
+}
+
+function animatePeak(holder: { id: number }, current: { value: number | null }, target: number | null) {
+  if (target == null) {
+    cancelMotion(holder)
+    current.value = null
+    return
+  }
+  tweenScalar(holder, current.value ?? 0, target, (value) => {
+    current.value = value
+  })
+}
+
+function animateAlarmTotal(target: number) {
+  tweenScalar(alarmMotion, displayAlarmTotal.value, target, (value) => {
+    displayAlarmTotal.value = value
+  })
+}
+
+function trendSignature(data: TrendPoint[]) {
+  let signature = ''
+  for (const item of data) {
+    const time = item[0] instanceof Date ? item[0].getTime() : item[0]
+    signature += `${time}=${item[1]};`
+  }
+  return signature
+}
+
+function chartMotion(enabled: boolean): echarts.EChartsOption {
+  if (!enabled || reducedMotion()) {
+    return { animation: false }
+  }
+  return {
+    animation: true,
+    animationDuration: MOTION_MS,
+    animationDurationUpdate: MOTION_MS,
+    animationEasing: 'cubicOut',
+    animationEasingUpdate: 'cubicOut',
+  }
+}
+
+function niceMax(peak: number) {
+  if (peak <= 0) {
+    return 4
+  }
+  const padded = peak * 1.2
+  const magnitude = 10 ** Math.floor(Math.log10(padded))
+  const normalized = padded / magnitude
+  const step = [1, 2, 2.5, 4, 5, 10].find((item) => item >= normalized) ?? 10
+  return step * magnitude
 }
 
 function seriesPeak(data: TrendPoint[]) {
@@ -97,10 +219,11 @@ function seriesPeak(data: TrendPoint[]) {
 }
 
 const rates = computed(() => {
-  const total = counts.value.total ?? 0
-  const online = percent(counts.value.online ?? 0, total)
-  const run = percent(counts.value.run ?? 0, total)
-  const normal = percent(Math.max(0, (counts.value.online ?? 0) - (counts.value.alarm ?? 0)), total)
+  const source = displayCounts.value
+  const total = source.total ?? 0
+  const online = percent(source.online ?? 0, total)
+  const run = percent(source.run ?? 0, total)
+  const normal = percent(Math.max(0, (source.online ?? 0) - (source.alarm ?? 0)), total)
   // shortcut: 综合分是在线率、运行率、正常率的均值，不是标准 OEE；正常率只计在线且未告警
   const score = total > 0 ? Math.round((online + run + normal) / 3) : 0
   return { total, online, run, normal, score }
@@ -123,11 +246,11 @@ const grade = computed(() => {
   return { key: 'overviewPage.gradeAttention', tone: 'attention' }
 })
 
-const statusSlices = computed(() => {
-  const total = counts.value.total ?? 0
-  const offline = counts.value.offline ?? 0
-  const run = counts.value.run ?? 0
-  const stopped = counts.value.stopped ?? 0
+function statusSlicesFrom(source: EquipCountResult) {
+  const total = source.total ?? 0
+  const offline = source.offline ?? 0
+  const run = source.run ?? 0
+  const stopped = source.stopped ?? 0
   const rest = Math.max(0, total - offline - run - stopped)
   const items: { key: string; label: string; value: number; color: string }[] = [
     { key: 'run', label: t('realtimePage.run'), value: run, color: STATUS.run },
@@ -138,11 +261,22 @@ const statusSlices = computed(() => {
     items.push({ key: 'rest', label: t('overviewPage.statusOther'), value: rest, color: STATUS.rest })
   }
   return items.map((item) => ({ ...item, pct: percent(item.value, total) }))
+}
+
+const statusSlices = computed(() => statusSlicesFrom(displayCounts.value))
+const ringPercent = computed(() => {
+  const source = displayCounts.value
+  const total = source.total ?? 0
+  if (total <= 0) {
+    return 0
+  }
+  const online = ((source.online ?? 0) * 100) / total
+  const run = ((source.run ?? 0) * 100) / total
+  const normal = (Math.max(0, (source.online ?? 0) - (source.alarm ?? 0)) * 100) / total
+  return (online + run + normal) / 3
 })
 
-const todayPeak = computed(() => seriesPeak(todayData.value))
-const weekPeak = computed(() => seriesPeak(weekData.value))
-const liveOnline = computed(() => counts.value.online ?? 0)
+const liveOnline = computed(() => displayCounts.value.online ?? 0)
 
 function tickClock() {
   const now = dayjs()
@@ -161,18 +295,18 @@ function tooltipStyle() {
   }
 }
 
-function buildCountBarOption(): echarts.EChartsOption {
+function buildCountBarOption(animate = true): echarts.EChartsOption {
   const tokens = omesTokens.value
-  const slices = statusSlices.value
+  const slices = statusSlicesFrom(counts.value)
   const peak = slices.reduce((max, item) => Math.max(max, item.value), 0)
   return {
-    animation: false,
+    ...chartMotion(animate),
     tooltip: { trigger: 'axis', ...tooltipStyle() },
     grid: { left: 4, right: 16, top: 8, bottom: 4, containLabel: true },
     xAxis: {
       type: 'value',
       min: 0,
-      max: peak <= 0 ? 4 : undefined,
+      max: niceMax(peak),
       minInterval: 1,
       splitNumber: 3,
       axisLabel: { color: tokens.colorTextQuaternary, fontSize: 11 },
@@ -188,6 +322,7 @@ function buildCountBarOption(): echarts.EChartsOption {
     },
     series: [
       {
+        id: 'count-bar',
         name: t('overviewPage.countTitle'),
         type: 'bar',
         barWidth: 14,
@@ -200,9 +335,9 @@ function buildCountBarOption(): echarts.EChartsOption {
   }
 }
 
-function buildStatusOption(): echarts.EChartsOption {
+function buildStatusOption(animate = true): echarts.EChartsOption {
   const tokens = omesTokens.value
-  const slices = statusSlices.value.filter((item) => item.value > 0)
+  const slices = statusSlicesFrom(counts.value).filter((item) => item.value > 0)
   const data = slices.length
     ? slices.map((item) => ({
         value: item.value,
@@ -211,10 +346,11 @@ function buildStatusOption(): echarts.EChartsOption {
       }))
     : [{ value: 1, name: t('overviewPage.gradeEmpty'), itemStyle: { color: tokens.colorBorderSecondary } }]
   return {
-    animation: false,
+    ...chartMotion(animate),
     tooltip: { trigger: 'item', ...tooltipStyle() },
     series: [
       {
+        id: 'status-pie',
         name: t('overviewPage.statusTitle'),
         type: 'pie',
         radius: ['62%', '82%'],
@@ -232,11 +368,12 @@ function buildLineOption(
   data: TrendPoint[],
   range: { start: Date; end: Date } | null,
   timeFormat: string,
+  animate = true,
 ): echarts.EChartsOption {
   const tokens = omesTokens.value
   const peak = data.reduce((max, item) => Math.max(max, item[1]), 0)
   return {
-    animation: false,
+    ...chartMotion(animate),
     color: [STATUS.online],
     tooltip: {
       trigger: 'axis',
@@ -277,7 +414,7 @@ function buildLineOption(
     yAxis: {
       type: 'value',
       min: 0,
-      max: peak <= 0 ? 4 : undefined,
+      max: niceMax(peak),
       minInterval: 1,
       splitNumber: 4,
       axisLabel: { color: tokens.colorTextQuaternary, fontSize: 11 },
@@ -285,6 +422,7 @@ function buildLineOption(
     },
     series: [
       {
+        id: `line-${timeFormat}`,
         name,
         type: 'line',
         smooth: true,
@@ -302,11 +440,12 @@ function buildLineOption(
   }
 }
 
-function paintCharts() {
-  countChart?.setOption(buildCountBarOption(), true)
-  statusChart?.setOption(buildStatusOption(), true)
-  todayChart?.setOption(buildLineOption(t('overviewPage.trendSeries'), todayData.value, todayRange, 'HH:mm'), true)
-  trendChart?.setOption(buildLineOption(t('overviewPage.trendSeries'), weekData.value, weekRange, 'M/D'), true)
+function paintCharts(replace = false) {
+  const animate = !replace
+  countChart?.setOption(buildCountBarOption(animate), replace)
+  statusChart?.setOption(buildStatusOption(animate), replace)
+  todayChart?.setOption(buildLineOption(t('overviewPage.trendSeries'), todayData.value, todayRange, 'HH:mm', animate), replace)
+  trendChart?.setOption(buildLineOption(t('overviewPage.trendSeries'), weekData.value, weekRange, 'M/D', animate), replace)
 }
 
 function canInitChart(el: HTMLElement | null): el is HTMLElement {
@@ -332,7 +471,7 @@ function initCharts() {
     created = true
   }
   if (created) {
-    paintCharts()
+    paintCharts(true)
   }
 }
 
@@ -380,15 +519,20 @@ async function loadCounts(silent = false) {
     countLoading.value = true
   }
   try {
-    counts.value = (await fetchEquipRealtimeCount(selectedWorkshop.value?.selfCode)) || {}
-    countChart?.setOption(buildCountBarOption(), true)
-    statusChart?.setOption(buildStatusOption(), true)
+    const next = (await fetchEquipRealtimeCount(selectedWorkshop.value?.selfCode)) || {}
+    if (countSignature(next) !== countSignature(counts.value)) {
+      counts.value = next
+      animateCounts(next)
+      countChart?.setOption(buildCountBarOption(), false)
+      statusChart?.setOption(buildStatusOption(), false)
+    }
   } catch {
     if (!silent) {
       message.error(t('overviewPage.loadCountFailed'))
     }
   } finally {
     countLock.value = false
+    countsReady.value = true
     if (!silent) {
       countLoading.value = false
     }
@@ -412,14 +556,19 @@ async function loadToday(silent = false) {
       range.endDate,
       false,
     )
-    todayData.value = (result || []).map((item) => [item.time ?? '', item.num ?? 0])
-    todayChart.setOption(buildLineOption(t('overviewPage.trendSeries'), todayData.value, todayRange, 'HH:mm'), true)
+    const next = (result || []).map((item) => [item.time ?? '', item.num ?? 0] as TrendPoint)
+    if (trendSignature(next) !== trendSignature(todayData.value)) {
+      todayData.value = next
+      todayChart.setOption(buildLineOption(t('overviewPage.trendSeries'), todayData.value, todayRange, 'HH:mm'), false)
+      animatePeak(todayPeakMotion, displayTodayPeak, seriesPeak(todayData.value))
+    }
   } catch {
     if (!silent) {
       message.error(t('overviewPage.loadTrendFailed'))
     }
   } finally {
     todayLock.value = false
+    todayReady.value = true
     if (!silent) {
       todayLoading.value = false
     }
@@ -442,14 +591,19 @@ async function loadTrend(silent = false) {
       range.startDate,
       range.endDate,
     )
-    weekData.value = (result || []).map((item) => [item.time ?? '', item.num ?? 0])
-    trendChart.setOption(buildLineOption(t('overviewPage.trendSeries'), weekData.value, weekRange, 'M/D'), true)
+    const next = (result || []).map((item) => [item.time ?? '', item.num ?? 0] as TrendPoint)
+    if (trendSignature(next) !== trendSignature(weekData.value)) {
+      weekData.value = next
+      trendChart.setOption(buildLineOption(t('overviewPage.trendSeries'), weekData.value, weekRange, 'M/D'), false)
+      animatePeak(weekPeakMotion, displayWeekPeak, seriesPeak(weekData.value))
+    }
   } catch {
     if (!silent) {
       message.error(t('overviewPage.loadTrendFailed'))
     }
   } finally {
     trendLock.value = false
+    trendReady.value = true
     if (!silent) {
       trendLoading.value = false
     }
@@ -485,6 +639,7 @@ function applyAlarmPage(records: AlarmMessageRecord[], total: number) {
     return current
   })
   alarmTotal.value = total
+  animateAlarmTotal(total)
   alarmKey = nextKey
   if (!arrived.length) {
     return
@@ -516,6 +671,7 @@ async function loadAlarms(silent = false) {
     }
   } finally {
     alarmLock = false
+    alarmReady.value = true
     if (!silent) {
       alarmLoading.value = false
     }
@@ -597,7 +753,7 @@ function onVisibilityChange() {
 }
 
 watch([variant, locale], () => {
-  paintCharts()
+  paintCharts(true)
 })
 
 onMounted(async () => {
@@ -621,6 +777,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopPolling()
+  cancelMotion(countMotion)
+  cancelMotion(todayPeakMotion)
+  cancelMotion(weekPeakMotion)
+  cancelMotion(alarmMotion)
   if (clockTimer) {
     clearInterval(clockTimer)
     clockTimer = null
@@ -678,9 +838,9 @@ onUnmounted(() => {
     <section class="overview-row">
       <article class="overview-card overview-panel">
         <h2>{{ t('overviewPage.scoreTitle') }}</h2>
-        <a-spin :spinning="countLoading">
+        <a-spin :spinning="countLoading && !countsReady">
           <div class="overview-card__body overview-card__body--score">
-            <div class="overview-ring" :style="{ '--p': `${rates.score}%` }">
+            <div class="overview-ring" :style="{ '--p': `${ringPercent}%` }">
               <strong>{{ rates.score }}<small>%</small></strong>
               <span :class="`overview-ring__grade overview-ring__grade--${grade.tone}`">{{ t(grade.key) }}</span>
             </div>
@@ -704,16 +864,16 @@ onUnmounted(() => {
 
       <article class="overview-card overview-panel">
         <h2>{{ t('overviewPage.countTitle') }}</h2>
-        <a-spin :spinning="countLoading">
+        <a-spin :spinning="countLoading && !countsReady">
           <div class="overview-card__body">
             <div class="overview-metrics">
               <div>
                 <span>{{ t('overviewPage.kpiTotal') }}</span>
-                <strong>{{ formatCount(counts.total) }}<small v-if="unitLabel">{{ unitLabel }}</small></strong>
+                <strong>{{ formatCount(displayCounts.total) }}<small v-if="unitLabel">{{ unitLabel }}</small></strong>
               </div>
               <div>
                 <span>{{ t('overviewPage.kpiOnline') }}</span>
-                <strong>{{ formatCount(counts.online) }}<small v-if="unitLabel">{{ unitLabel }}</small></strong>
+                <strong>{{ formatCount(displayCounts.online) }}<small v-if="unitLabel">{{ unitLabel }}</small></strong>
               </div>
               <div>
                 <span>{{ t('overviewPage.rateOnline') }}</span>
@@ -728,7 +888,7 @@ onUnmounted(() => {
 
     <section class="overview-card overview-panel">
       <h2>{{ t('overviewPage.todayTitle') }}</h2>
-      <a-spin :spinning="todayLoading">
+      <a-spin :spinning="todayLoading && !todayReady">
         <div class="overview-card__body">
           <div class="overview-metrics">
             <div>
@@ -737,7 +897,7 @@ onUnmounted(() => {
             </div>
             <div>
               <span>{{ t('overviewPage.peakOnline') }}</span>
-              <strong>{{ todayPeak == null ? '—' : formatCount(todayPeak) }}</strong>
+              <strong>{{ displayTodayPeak == null ? '—' : formatCount(displayTodayPeak) }}</strong>
             </div>
             <div>
               <span>{{ t('overviewPage.rateOnline') }}</span>
@@ -757,16 +917,16 @@ onUnmounted(() => {
     <section class="overview-split">
       <article class="overview-card overview-panel">
         <h2>{{ t('overviewPage.alarmTitle') }}</h2>
-        <a-spin :spinning="alarmLoading">
+        <a-spin :spinning="alarmLoading && !alarmReady">
           <div class="overview-alarm">
             <div class="overview-metrics overview-metrics--compact">
               <div>
                 <span>{{ t('overviewPage.alarmDevices') }}</span>
-                <strong :class="{ 'is-alert': (counts.alarm ?? 0) > 0 }">{{ formatCount(counts.alarm) }}</strong>
+                <strong :class="{ 'is-alert': Math.round(displayCounts.alarm ?? 0) > 0 }">{{ formatCount(displayCounts.alarm) }}</strong>
               </div>
               <div>
                 <span>{{ t('overviewPage.alarmMessages') }}</span>
-                <strong>{{ formatCount(alarmTotal) }}</strong>
+                <strong>{{ formatCount(displayAlarmTotal) }}</strong>
               </div>
             </div>
             <div class="overview-alarm__list">
@@ -804,12 +964,12 @@ onUnmounted(() => {
 
       <article class="overview-card overview-panel">
         <h2>{{ t('overviewPage.statusTitle') }}</h2>
-        <a-spin :spinning="countLoading">
+        <a-spin :spinning="countLoading && !countsReady">
           <div class="overview-card__body overview-card__body--status">
             <div class="overview-donut">
               <div ref="statusChartRef" class="overview-chart overview-chart--donut" />
               <div class="overview-donut__center">
-                <strong>{{ formatCount(counts.total) }}</strong>
+                <strong>{{ formatCount(displayCounts.total) }}</strong>
                 <span>{{ t('overviewPage.centerTotal') }}</span>
               </div>
             </div>
@@ -832,10 +992,10 @@ onUnmounted(() => {
         <div class="overview-callout">
           <span>{{ t('overviewPage.currentOnline') }}</span>
           <strong>{{ formatCount(liveOnline) }}<small v-if="unitLabel">{{ unitLabel }}</small></strong>
-          <em>{{ t('overviewPage.peakOnline') }} {{ weekPeak == null ? '—' : formatCount(weekPeak) }}</em>
+          <em>{{ t('overviewPage.peakOnline') }} {{ displayWeekPeak == null ? '—' : formatCount(displayWeekPeak) }}</em>
         </div>
       </div>
-      <a-spin :spinning="trendLoading">
+      <a-spin :spinning="trendLoading && !trendReady">
         <div class="overview-chart-wrap">
           <div ref="trendChartRef" class="overview-chart overview-chart--week" />
           <p v-if="!trendLoading && !weekData.length" class="overview-chart__empty">
