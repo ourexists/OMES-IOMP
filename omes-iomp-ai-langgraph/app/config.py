@@ -4,6 +4,8 @@ from urllib.parse import quote, urlparse
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.ai_db import require_name
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TSV = ROOT / "portal-apis.tsv"
 SHARED_DB = ROOT.parent / "config" / "ai.properties"
@@ -72,8 +74,11 @@ class Settings(BaseSettings):
     max_message_length: int = Field(2000, validation_alias=AliasChoices("AI_MAX_MESSAGE_LENGTH"))
     db_host: str = Field(_shared_db("db_host", "127.0.0.1:5432"), validation_alias=AliasChoices("db_host", "DB_HOST"))
     db_schema: str = Field(_shared_db("db_schema", "omes"), validation_alias=AliasChoices("db_schema", "DB_SCHEMA"))
+    ai_db_name: str = Field(_shared_db("ai_db_name", "omes_ai"), validation_alias=AliasChoices("ai_db_name", "AI_DB_NAME"))
+    ai_database_url: str = Field("", validation_alias=AliasChoices("AI_DATABASE_URL"))
     db_username: str = Field(_shared_db("db_username", "postgres"), validation_alias=AliasChoices("db_username", "DB_USERNAME"))
     db_password: str = Field(_shared_db("db_password", "postgres"), validation_alias=AliasChoices("db_password", "DB_PASSWORD"))
+    score_min: float = Field(0.35, validation_alias=AliasChoices("AI_SCORE_MIN"))
 
     @property
     def memory_window_messages(self) -> int:
@@ -81,8 +86,25 @@ class Settings(BaseSettings):
             return self.memory_window
         return max(1, self.max_history)
 
-    @property
-    def postgres_uri(self) -> str:
+    def _pg_uri(self, database: str) -> str:
+        name = require_name(database)
         user = quote(self.db_username, safe="")
         password = quote(self.db_password, safe="")
-        return f"postgresql://{user}:{password}@{self.db_host}/{self.db_schema}?sslmode=disable"
+        return f"postgresql://{user}:{password}@{self.db_host}/{name}?sslmode=disable"
+
+    @property
+    def postgres_uri(self) -> str:
+        """Business database. Read-only SQL uses this and nothing else."""
+        return self._pg_uri(self.db_schema)
+
+    @property
+    def maintenance_uri(self) -> str:
+        return self._pg_uri("postgres")
+
+    @property
+    def ai_postgres_uri(self) -> str:
+        """Knowledge, sessions, checkpoints and operator facts. Not the business database."""
+        custom = (self.ai_database_url or "").strip()
+        if custom:
+            return custom
+        return self._pg_uri(self.ai_db_name)

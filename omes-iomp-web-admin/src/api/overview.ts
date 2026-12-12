@@ -44,8 +44,8 @@ export function fetchEquipOnlineTrend(
   return post<EquipTrendPoint[]>('/equipStateSnapshot/countNumByTime', {
     startDate,
     endDate,
-    onlineState: 1,
-    ...(byDay ? { countType: 1 } : {}),
+    // 按天：当天出现过在线的设备。当日：每个 10 分钟里处于在线的设备数
+    ...(byDay ? { onlineState: 1, countType: 1 } : { countType: 2 }),
     ...buildEquipScope(workshopCode),
   })
 }

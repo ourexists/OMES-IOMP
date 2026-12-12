@@ -2,7 +2,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from app.config import Settings
+from tests.support import isolated_settings
 from app.errors import BusinessError
 from app.agents import Orchestrator, make_react, parse_agent_id
 from app.knowledge import KnowledgeBase
@@ -91,11 +91,7 @@ def test_router_streams_thinking_before_the_id_is_chosen(tmp_path):
         def invoke(self, messages, **kwargs):
             return AIMessage(content="<think>先看设备</think>device-agent")
 
-    settings = Settings(
-        vector_provider="memory",
-        base_url="http://127.0.0.1:9/v1",
-        internal_key="",
-    )
+    settings = isolated_settings(tmp_path)
     orchestrator = Orchestrator(
         StreamingModel(),
         PortalClient("http://127.0.0.1:9"),
@@ -125,11 +121,7 @@ def test_context_summary_streams_as_thinking(tmp_path):
             )
             yield AIMessage(content="已为您生成柱状图")
 
-    settings = Settings(
-        vector_provider="memory",
-        base_url="http://127.0.0.1:9/v1",
-        internal_key="",
-    )
+    settings = isolated_settings(tmp_path)
     orchestrator = Orchestrator(
         ScriptModel("device-agent"),
         PortalClient("http://127.0.0.1:9"),
@@ -145,11 +137,7 @@ def test_context_summary_streams_as_thinking(tmp_path):
 
 
 def test_router_graph_runs_the_selected_agent(tmp_path):
-    settings = Settings(
-        vector_provider="memory",
-        base_url="http://127.0.0.1:9/v1",
-        internal_key="",
-    )
+    settings = isolated_settings(tmp_path)
     orchestrator = Orchestrator(
         ScriptModel("先看设备\ndevice-agent"),
         PortalClient("http://127.0.0.1:9"),

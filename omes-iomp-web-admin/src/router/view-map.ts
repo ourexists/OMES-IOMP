@@ -60,6 +60,7 @@ const VIEW_COMPONENTS: Record<string, ViewLoader> = {
   '/view/sync_tables': () => import('@/views/system/sync/index.vue'),
   '/view/task_tables': () => import('@/views/system/task/index.vue'),
   '/view/system_config': () => import('@/views/system/config/index.vue'),
+  '/view/ai_system_config': () => import('@/views/system/ai-config/index.vue'),
   '/view/im_desk': () => import('@/views/im/desk/index.vue'),
   '/view/ai_chat': () => import('@/views/ai/chat/entry.vue'),
   '/view/ai_knowledge': () => import('@/views/ai/knowledge/index.vue'),

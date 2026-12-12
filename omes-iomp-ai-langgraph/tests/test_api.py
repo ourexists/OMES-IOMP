@@ -29,20 +29,16 @@ class FakeOrchestrator:
         yield ("outcome", Outcome(agent, "先看数量", "在线 3 台"))
 
 
-def _app(tmp_path):
-    settings = Settings(
-        internal_key="test-key",
-        vector_provider="memory",
-        base_url="http://127.0.0.1:9/v1",
-    )
-    sessions = SessionStore(settings.postgres_uri)
+def _app(ai_settings):
+    settings = ai_settings(internal_key="test-key")
+    sessions = SessionStore(settings.ai_postgres_uri)
     knowledge = KnowledgeBase(settings)
     chat = ChatService(settings, sessions, FakeOrchestrator())
     return create_app(settings, chat, knowledge), knowledge
 
 
-def test_openapi_lists_application_routes(tmp_path):
-    app, _knowledge = _app(tmp_path)
+def test_openapi_lists_application_routes(ai_settings):
+    app, _knowledge = _app(ai_settings)
     spec = TestClient(app).get("/openapi.json").json()
     paths = spec["paths"]
     assert paths["/inspection/ai/agent/multi-chat"]["post"]["summary"] == "多Agent对话（含自定义子Agent）"
@@ -52,8 +48,8 @@ def test_openapi_lists_application_routes(tmp_path):
     assert "message" in chat_schema and "sessionId" in chat_schema
 
 
-def test_chat_session_and_stream(tmp_path):
-    app, _knowledge = _app(tmp_path)
+def test_chat_session_and_stream(ai_settings):
+    app, _knowledge = _app(ai_settings)
     client = TestClient(app)
     denied = client.get("/inspection/ai/agent/multi-chat/config")
     assert denied.status_code == 200
@@ -113,8 +109,8 @@ def test_chat_session_and_stream(tmp_path):
     )
 
 
-def test_copilot_runtime_uses_the_same_session(tmp_path):
-    app, _knowledge = _app(tmp_path)
+def test_copilot_runtime_uses_the_same_session(ai_settings):
+    app, _knowledge = _app(ai_settings)
     client = TestClient(app)
     headers = {"x-omes-internal-key": "test-key", "x-route-era-user": json.dumps({"userInfo": {"id": "u1"}})}
     info = client.get("/inspection/ai/copilotkit/info", headers=headers)
@@ -174,8 +170,8 @@ def test_copilot_runtime_uses_the_same_session(tmp_path):
     assert client.get("/inspection/ai/copilotkit/threads", headers=headers).json()["threads"] == []
 
 
-def test_copilot_rename_archive_and_regenerate(tmp_path):
-    app, _knowledge = _app(tmp_path)
+def test_copilot_rename_archive_and_regenerate(ai_settings):
+    app, _knowledge = _app(ai_settings)
     client = TestClient(app)
     headers = {"x-omes-internal-key": "test-key", "x-route-era-user": json.dumps({"userInfo": {"id": "u1"}})}
     other = {"x-omes-internal-key": "test-key", "x-route-era-user": json.dumps({"userInfo": {"id": "u2"}})}
@@ -293,11 +289,17 @@ def test_copilot_stop_cancels_before_the_answer_is_saved():
     assert saved.get("reached") is True
 
 
-def test_knowledge_ingest_and_extract(tmp_path):
-    app, knowledge = _app(tmp_path)
+def test_knowledge_ingest_and_extract(ai_settings):
+    from tests.test_knowledge_store import AxisEmbeddings
+
+    app, knowledge = _app(ai_settings)
+    knowledge._embedder = AxisEmbeddings()
     client = TestClient(app)
     bare = {"x-omes-internal-key": "test-key"}
-    headers = bare | {"x-route-era-user": json.dumps({"userInfo": {"id": "u1"}})}
+    headers = bare | {"x-route-era-user": json.dumps({
+        "userInfo": {"id": "u1"},
+        "tenantInfoMap": {"t1": {"tenantId": "t1"}},
+    })}
     denied = client.post(
         "/inspection/ai/knowledge/ingest",
         headers=bare,
@@ -310,6 +312,16 @@ def test_knowledge_ingest_and_extract(tmp_path):
         headers=bare,
         params={"docId": "missing"},
     ).json()["msg"] == "请先登录"
+    assert client.post(
+        "/inspection/ai/knowledge/ask",
+        headers=bare,
+        json={"question": "怎么点检"},
+    ).json()["msg"] == "请先登录"
+    assert client.post(
+        "/inspection/ai/knowledge/extract",
+        headers=bare,
+        files={"file": ("a.txt", b"hello", "text/plain")},
+    ).json()["msg"] == "请先登录"
     saved = client.post(
         "/inspection/ai/knowledge/ingest",
         headers=headers,
@@ -318,12 +330,17 @@ def test_knowledge_ingest_and_extract(tmp_path):
     assert saved.json()["data"]["ingested"] == 2
     docs = client.get("/inspection/ai/knowledge/documents", headers=headers).json()["data"]["documents"]
     assert docs[0]["title"] == "点检手册"
+    assert docs[0]["status"] == "published"
+    assert docs[0]["version"] == 1
+    assert docs[0]["visibility"] == "tenant"
     answer = client.post(
         "/inspection/ai/knowledge/ask",
         headers=headers,
         json={"question": "怎么点检"},
     ).json()["data"]
+    assert answer["abstained"] is False
     assert answer["references"]
+    assert answer["references"][0]["chunkId"]
     assert "断电" in answer["references"][0]["text"] or "挂牌" in answer["references"][0]["text"]
 
     archive = io.BytesIO()
@@ -355,13 +372,17 @@ def test_knowledge_ingest_and_extract(tmp_path):
         params={"docId": "missing"},
     )
     assert missing.json()["msg"] == "知识不存在"
-    assert knowledge.delete_document(docs[0]["id"])
+    tokens = push({}, "u1", "t1")
+    try:
+        assert knowledge.delete_document(docs[0]["id"])
+    finally:
+        pop(tokens)
 
 
-def test_copilot_reads_an_attached_text_file(tmp_path):
+def test_copilot_reads_an_attached_text_file(ai_settings):
     import base64
 
-    app, _knowledge = _app(tmp_path)
+    app, _knowledge = _app(ai_settings)
     client = TestClient(app)
     headers = {"x-omes-internal-key": "test-key", "x-route-era-user": json.dumps({"userInfo": {"id": "u1"}})}
     thread_id = str(uuid.uuid4())
@@ -406,13 +427,9 @@ def test_copilot_reads_an_attached_text_file(tmp_path):
         assert "暂只支持 txt、md、csv、json、docx、pdf、xlsx" in "".join(response.iter_text())
 
 
-def test_history_matches_java_window(tmp_path):
-    settings = Settings(
-        internal_key="",
-        vector_provider="memory",
-        base_url="http://127.0.0.1:9/v1",
-    )
-    store = SessionStore(settings.postgres_uri)
+def test_history_matches_java_window(ai_settings):
+    settings = ai_settings()
+    store = SessionStore(settings.ai_postgres_uri)
     session_id = store.create_session("t", "u")
     service = ChatService(settings, store, FakeOrchestrator())
     try:
@@ -446,7 +463,7 @@ def test_chat_model_requests_the_java_context_size():
     assert ollama.reasoning is False
 
 
-def test_ollama_embeddings_use_the_langchain_client(monkeypatch):
+def test_ollama_embeddings_use_the_langchain_client(ai_settings, monkeypatch):
     captured = {}
 
     class FakeEmbeddings:
@@ -457,13 +474,13 @@ def test_ollama_embeddings_use_the_langchain_client(monkeypatch):
             return [0.1, 0.2]
 
     monkeypatch.setattr("langchain_ollama.OllamaEmbeddings", FakeEmbeddings)
-    base = KnowledgeBase(Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:11434/v1"))
+    base = KnowledgeBase(ai_settings(base_url="http://127.0.0.1:11434/v1"))
     assert base._embed_or_none("设备") == [0.1, 0.2]
     assert captured["model"] == Settings().embed_model
     assert captured["base_url"] == "http://127.0.0.1:11434"
 
 
-def test_openai_embeddings_use_the_langchain_client(monkeypatch):
+def test_openai_embeddings_use_the_langchain_client(ai_settings, monkeypatch):
     captured = {}
 
     class FakeEmbeddings:
@@ -474,20 +491,19 @@ def test_openai_embeddings_use_the_langchain_client(monkeypatch):
             return [0.3]
 
     monkeypatch.setattr("langchain_openai.OpenAIEmbeddings", FakeEmbeddings)
-    base = KnowledgeBase(Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:9/v1", api_key="k"))
+    base = KnowledgeBase(ai_settings(base_url="http://127.0.0.1:9/v1", api_key="k"))
     assert base._embed_or_none("设备") == [0.3]
     assert captured["base_url"] == "http://127.0.0.1:9/v1"
     assert captured["check_embedding_ctx_length"] is False
 
 
-def test_session_store_isolates_operators(tmp_path):
-    store = SessionStore(Settings().postgres_uri)
+def test_session_store_isolates_operators(ai_settings):
+    settings = ai_settings()
+    store = SessionStore(settings.ai_postgres_uri)
     tokens = push({}, "u1")
     try:
         from app.chat import ChatService
-        from app.config import Settings
 
-        settings = Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:9/v1")
         service = ChatService(settings, store, FakeOrchestrator())
         first = service.prepare({"message": "你好"})
         assert store.get_session(first["sessionId"])["title"] == "你好"

@@ -80,7 +80,8 @@ SPECS = (
     AgentSpec(
         "knowledge-agent",
         "检索点检知识库",
-        "回答知识问题时先检索知识库，只引用查到的内容。不要写入知识库。\n不要把检索结果写成 JSON。",
+        "回答知识问题时先检索知识库。只根据命中片段作答，用 [n] 对应引用。"
+        "不要把工具返回的 JSON 原样输出，也不要写入知识库。\n",
     ),
 )
 AGENT_IDS = [spec.agent_id for spec in SPECS]
@@ -196,11 +197,22 @@ class Orchestrator:
         for agent_id, extra in summary_tools(portal).items():
             tools.setdefault(agent_id, []).extend(extra)
         tools["knowledge-agent"] = _knowledge_tools(knowledge)
-        chart = chart_tool()
+        self._factory = factory
+        self._tools = tools
+        self._chart = chart_tool()
+        self.agents = {}
+        self.bind(model)
+
+    def bind(self, model):
+        self.model = model
         self.agents = {}
         for spec in SPECS:
             instruction = spec.rules.strip() + "\n" + REPLY
-            self.agents[spec.agent_id] = factory(model, [*tools.get(spec.agent_id, []), chart], instruction)
+            self.agents[spec.agent_id] = self._factory(
+                model,
+                [*self._tools.get(spec.agent_id, []), self._chart],
+                instruction,
+            )
         self.graph = _compile(self)
 
     def agent_ids(self) -> list[str]:
@@ -351,16 +363,18 @@ def _tool_only(message) -> bool:
 
 def _knowledge_tools(knowledge: KnowledgeBase) -> list:
     def search(question: str | None = None, topK: int | None = None) -> str:
-        matches = knowledge.search_texts(question or "", 5 if topK is None or topK <= 0 else topK)
-        return json.dumps({
-            "toolName": "knowledge.search",
-            "success": True,
-            "message": "知识库检索完成",
-            "data": {"question": question, "topK": topK, "matches": matches, "source": "local"},
-        }, ensure_ascii=False)
+        limit = 5 if topK is None or topK <= 0 else topK
+        matches = knowledge.search_hits(question or "", limit)
+        knowledge.record_search(question or "", matches)
+        return json.dumps(matches, ensure_ascii=False)
 
     return [
-        StructuredTool.from_function(search, name="knowledge_search", description="检索知识库并返回最相关内容", args_schema=_SearchArgs),
+        StructuredTool.from_function(
+            search,
+            name="knowledge_search",
+            description="检索当前租户的知识库。用命中的 [n] 引用回答，不要把 JSON 原样输出，也不要写入知识库。",
+            args_schema=_SearchArgs,
+        ),
     ]
 
 

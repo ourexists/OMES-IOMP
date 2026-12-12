@@ -22,12 +22,11 @@ def _embed(text_body: str):
     return [0.2, 0.2]
 
 
-def _facts():
-    settings = Settings(internal_key="", vector_provider="memory", base_url="http://127.0.0.1:9/v1")
-    try:
-        return OperatorFacts(settings.postgres_uri, _embed, 30)
-    except Exception:
-        pytest.skip("postgres unavailable")
+def _facts(tmp_path):
+    from tests.support import isolated_settings
+
+    settings = isolated_settings(tmp_path)
+    return OperatorFacts(settings.ai_postgres_uri, _embed, 30)
 
 
 def test_half_life_pin_and_parse():
@@ -129,13 +128,13 @@ def test_recall_and_distill_use_typed_words_not_the_attachment():
 def _count(facts: OperatorFacts, operator_id: str) -> int:
     with facts._engine.begin() as conn:
         return conn.execute(
-            text("SELECT count(*) FROM ai.operator_fact WHERE operator_id = :operator_id"),
+            text(f"SELECT count(*) FROM {facts._table} WHERE operator_id = :operator_id"),
             {"operator_id": operator_id},
         ).scalar()
 
 
-def test_recall_ranks_cosine_then_pin_and_age():
-    facts = _facts()
+def test_recall_ranks_cosine_then_pin_and_age(tmp_path):
+    facts = _facts(tmp_path)
     operator = "fact-" + uuid.uuid4().hex
     other = operator + "-other"
     old = datetime.now(TZ) - timedelta(days=60)
@@ -166,8 +165,8 @@ def test_recall_ranks_cosine_then_pin_and_age():
             facts.discard(item)
 
 
-def test_distill_keeps_one_fact():
-    facts = _facts()
+def test_distill_keeps_one_fact(tmp_path):
+    facts = _facts(tmp_path)
     operator = "fact-" + uuid.uuid4().hex
 
     class Model:
@@ -180,7 +179,7 @@ def test_distill_keeps_one_fact():
         assert _count(facts, operator) == 1
         with facts._engine.begin() as conn:
             row = conn.execute(
-                text("SELECT kind, importance FROM ai.operator_fact WHERE operator_id = :operator_id"),
+                text(f"SELECT kind, importance FROM {facts._table} WHERE operator_id = :operator_id"),
                 {"operator_id": operator},
             ).mappings().one()
         assert row["kind"] == "preference"

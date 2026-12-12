@@ -234,7 +234,28 @@ function buildLineOption(
   return {
     animation: false,
     color: [STATUS.online],
-    tooltip: { trigger: 'axis', ...tooltipStyle() },
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      ...tooltipStyle(),
+      formatter: (params: unknown) => {
+        const rows = (Array.isArray(params) ? params : [params]) as {
+          axisValue?: string | number
+          marker?: string
+          seriesName?: string
+          value?: number | [string | number, number]
+        }[]
+        const first = rows[0]
+        if (!first) {
+          return ''
+        }
+        const body = rows.map((row) => {
+          const raw = Array.isArray(row.value) ? row.value[1] : row.value
+          return `${row.marker ?? ''}${row.seriesName ?? name}  ${formatCount(Number(raw) || 0)}`
+        })
+        return `${dayjs(first.axisValue).format(timeFormat)}<br/>${body.join('<br/>')}`
+      },
+    },
     grid: { left: 8, right: 16, top: 12, bottom: 4, containLabel: true },
     xAxis: {
       type: 'time',

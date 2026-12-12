@@ -21,10 +21,21 @@ import java.util.List;
 @Mapper
 public interface EquipStateSnapshotMapper extends BaseMapper<EquipStateSnapshot> {
 
+    /**
+     * 按 10 分钟统计。按精确 time 分组时，同一秒附近的快照会在折线上叠成竖线，提示框重复列出同一系列。
+     * 桶内按设备去重。缺的桶补 0，不补当前时间之后。
+     */
     @Select("<script>" +
-            "select count(a.sn) as num, " +
-            "a.time " +
-            "from t_equip_state_snapshot a" +
+            "<choose>" +
+            "<when test='startDate!=null and endDate!=null'>" +
+            "SELECT COALESCE(c.num, 0) AS num, d.bucket AS time " +
+            "FROM generate_series(" +
+            "time_bucket('10 minutes', CAST(#{startDate} AS timestamp)), " +
+            "time_bucket('10 minutes', LEAST(CAST(#{endDate} AS timestamp), LOCALTIMESTAMP)), " +
+            "interval '10 minutes') AS d(bucket) " +
+            "LEFT JOIN (" +
+            "SELECT time_bucket('10 minutes', a.time) AS bucket, COUNT(DISTINCT a.sn) AS num " +
+            "FROM t_equip_state_snapshot a " +
             "<where>" +
             "<if test='runState!=null'>" +
             "and a.run_state = #{runState} " +
@@ -35,18 +46,41 @@ public interface EquipStateSnapshotMapper extends BaseMapper<EquipStateSnapshot>
             "<if test='onlineState!=null'>" +
             "and a.online_state = #{onlineState} " +
             "</if>" +
-            "<if test='startDate!=null and endDate!=null'>" +
             "and a.time between #{startDate} and #{endDate} " +
-            "</if>" +
             "<if test='workshopCodes!=null and workshopCodes.size>0'>" +
-            "and a.sn in (select self_code from t_equip where workshop_code in   " +
+            "and a.sn in (select self_code from t_equip where workshop_code in " +
             "<foreach collection='workshopCodes' item='code' open='(' close=')' separator=','>" +
             "#{code}" +
             "</foreach>) " +
             "</if>" +
             "</where>" +
-            "group by a.time " +
-            "order by a.time " +
+            "GROUP BY 1" +
+            ") c ON c.bucket = d.bucket " +
+            "ORDER BY d.bucket" +
+            "</when>" +
+            "<otherwise>" +
+            "SELECT COUNT(DISTINCT a.sn) AS num, time_bucket('10 minutes', a.time) AS time " +
+            "FROM t_equip_state_snapshot a " +
+            "<where>" +
+            "<if test='runState!=null'>" +
+            "and a.run_state = #{runState} " +
+            "</if>" +
+            "<if test='alarmState!=null'>" +
+            "and a.alarm_state = #{alarmState} " +
+            "</if>" +
+            "<if test='onlineState!=null'>" +
+            "and a.online_state = #{onlineState} " +
+            "</if>" +
+            "<if test='workshopCodes!=null and workshopCodes.size>0'>" +
+            "and a.sn in (select self_code from t_equip where workshop_code in " +
+            "<foreach collection='workshopCodes' item='code' open='(' close=')' separator=','>" +
+            "#{code}" +
+            "</foreach>) " +
+            "</if>" +
+            "</where>" +
+            "GROUP BY 2 ORDER BY 2" +
+            "</otherwise>" +
+            "</choose>" +
             "</script>")
     List<EquipStateSnapshotCountDto> countNumByTime(EquipStateSnapshotCountQuery dto);
 

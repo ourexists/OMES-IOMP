@@ -15,4 +15,8 @@ public interface SystemConfigFeign {
     JsonResponseEntity<Boolean> saveAppConfig(@Validated @RequestBody SystemConfigDto dto);
 
     JsonResponseEntity<String> getBaiduMapAk();
+
+    JsonResponseEntity<SystemConfigDto> getAiConfig();
+
+    JsonResponseEntity<Boolean> saveAiConfig(@Validated @RequestBody SystemConfigDto dto);
 }

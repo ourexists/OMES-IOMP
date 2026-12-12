@@ -14,6 +14,8 @@ import com.ourexists.omes.device.model.EquipRecordCountQuery;
 import com.ourexists.omes.device.model.EquipRecordOnlineDto;
 import com.ourexists.omes.device.model.EquipRecordOnlinePageQuery;
 import com.ourexists.omes.device.model.EquipRecordOnlineVo;
+import com.ourexists.omes.device.model.EquipStateSnapshotCountDto;
+import com.ourexists.omes.device.model.EquipStateSnapshotCountQuery;
 import com.ourexists.omes.device.pojo.EquipRecordEventEndPatch;
 import com.ourexists.omes.device.pojo.EquipRecordOnline;
 import com.ourexists.omes.device.service.EquipRecordOnlineService;
@@ -161,5 +163,10 @@ public class EquipRecordOnlineServiceImpl extends AbstractMyBatisPlusService<Equ
         }
         EquipRecordGanttSupport.normalizeOnlineForGantt(segments, query.getStartDate(), queryWindowEnd);
         return segments;
+    }
+
+    @Override
+    public List<EquipStateSnapshotCountDto> countOnlineNumByTime(EquipStateSnapshotCountQuery query) {
+        return this.baseMapper.countOnlineNumByTime(query);
     }
 }

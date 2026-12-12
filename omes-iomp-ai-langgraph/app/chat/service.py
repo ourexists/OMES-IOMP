@@ -6,10 +6,12 @@ from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, Syst
 
 from app.agents.graph import to_history
 from app.analysis import blocks_in, history_text, is_alarm_analysis, open_download, run as run_analysis
+from app.ai_db import connect_ai
 from app.chat.facts import OperatorFacts
 from app.chat.sessions import SessionMemory, SessionStore, now_text
 from app.context import current_operator
 from app.errors import BusinessError
+from app.runtime_config import apply_runtime
 
 FILE_MARK = "[文件 "
 FILE_TEXT_LIMIT = 8000
@@ -19,11 +21,12 @@ class ChatService:
     def __init__(self, settings, sessions: SessionStore, orchestrator):
         self.settings = settings
         self.sessions = sessions
-        self.memory = SessionMemory(settings.postgres_uri)
+        ai_uri = connect_ai(settings)
+        self.memory = SessionMemory(ai_uri)
         knowledge = getattr(orchestrator, "knowledge", None)
         embed = getattr(knowledge, "_embed_or_none", None)
         self.facts = OperatorFacts(
-            settings.postgres_uri,
+            ai_uri,
             embed or (lambda _text: None),
             settings.fact_half_life_days,
         )
@@ -137,6 +140,7 @@ class ChatService:
         return deleted
 
     def prepare(self, body: dict | None) -> dict:
+        apply_runtime(self.settings, self.orchestrator, facts=self.facts)
         if body is None:
             raise BusinessError("请求体不能为空")
         message = str(body.get("message") or "").strip()

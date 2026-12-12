@@ -92,11 +92,18 @@ export interface KnowledgeDocument {
   chunkCount: number
   createdAt: number
   preview?: string
+  status?: string
+  version?: number
+  visibility?: string
 }
 
 export interface KnowledgeHit {
+  chunkId?: string
   docId?: string
   title?: string
+  version?: number
+  pageNo?: number | null
+  paraNo?: number | null
   text: string
   score?: number
 }
@@ -138,7 +145,7 @@ export function ingestAiKnowledge(payload: {
 }
 
 export function askAiKnowledge(question: string, topK?: number) {
-  return post<{ answer: string; references?: KnowledgeHit[] }>(
+  return post<{ answer: string; references?: KnowledgeHit[]; abstained?: boolean }>(
     '/inspection/ai/knowledge/ask',
     { question, topK: topK && topK > 0 ? topK : undefined },
     { timeout: AI_TIMEOUT },

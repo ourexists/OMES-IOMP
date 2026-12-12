@@ -60,13 +60,45 @@ _PROMPT = """从这一轮抽出可跨会话使用的事实，最多 3 条。
 """
 
 
+_SQLITE = (
+    """
+    CREATE TABLE IF NOT EXISTS operator_fact (
+        fact_id TEXT PRIMARY KEY,
+        operator_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        body TEXT NOT NULL,
+        body_hash TEXT NOT NULL,
+        session_id TEXT,
+        confidence REAL NOT NULL,
+        importance REAL NOT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT,
+        forgotten_at TEXT,
+        embedding TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS operator_fact_operator ON operator_fact (operator_id)",
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS operator_fact_live
+    ON operator_fact (operator_id, body_hash)
+    WHERE forgotten_at IS NULL
+    """,
+)
+
+
 class OperatorFacts:
     def __init__(self, url: str, embed, half_life_days: float = 30):
+        from app.ai_db import guard_ai_url
+
+        guard_ai_url(url)
         self._embed = embed
         self.half_life_days = half_life_days
         self._engine = app_engine(url)
+        self._postgres = self._engine.dialect.name.startswith("postgres")
+        self._table = "ai.operator_fact" if self._postgres else "operator_fact"
         with self._engine.begin() as conn:
-            for statement in _DDL:
+            for statement in (_DDL if self._postgres else _SQLITE):
                 conn.execute(text(statement))
 
     def recall(self, operator_id: str, question: str) -> str:
@@ -79,9 +111,9 @@ class OperatorFacts:
         with self._engine.begin() as conn:
             rows = conn.execute(
                 text(
-                    """
+                    f"""
                     SELECT fact_id, body, importance, pinned, created_at, embedding
-                    FROM ai.operator_fact
+                    FROM {self._table}
                     WHERE operator_id = :operator_id AND forgotten_at IS NULL
                     """
                 ),
@@ -142,19 +174,30 @@ class OperatorFacts:
         when = created_at or datetime.now(TZ)
         if when.tzinfo is None:
             when = when.replace(tzinfo=TZ)
+        body_hash = hashlib.sha256(text_body.encode("utf-8")).hexdigest()
+        embedding_sql = "CAST(:embedding AS double precision[])" if self._postgres else ":embedding"
         with self._engine.begin() as conn:
-            cursor = conn.execute(
+            existing = conn.execute(
                 text(
+                    f"""
+                    SELECT fact_id FROM {self._table}
+                    WHERE operator_id = :operator_id AND body_hash = :body_hash AND forgotten_at IS NULL
                     """
-                    INSERT INTO ai.operator_fact (
+                ),
+                {"operator_id": operator_id, "body_hash": body_hash},
+            ).first()
+            if existing:
+                return False
+            conn.execute(
+                text(
+                    f"""
+                    INSERT INTO {self._table} (
                         fact_id, operator_id, kind, body, body_hash, session_id,
                         confidence, importance, pinned, created_at, embedding
                     ) VALUES (
                         :fact_id, :operator_id, :kind, :body, :body_hash, :session_id,
-                        :confidence, :importance, :pinned, :created_at, CAST(:embedding AS double precision[])
+                        :confidence, :importance, :pinned, :created_at, {embedding_sql}
                     )
-                    ON CONFLICT (operator_id, body_hash) WHERE forgotten_at IS NULL DO NOTHING
-                    RETURNING fact_id
                     """
                 ),
                 {
@@ -162,21 +205,21 @@ class OperatorFacts:
                     "operator_id": operator_id,
                     "kind": kind if kind in ("fact", "preference") else "fact",
                     "body": text_body,
-                    "body_hash": hashlib.sha256(text_body.encode("utf-8")).hexdigest(),
+                    "body_hash": body_hash,
                     "session_id": session_id,
                     "confidence": confidence,
                     "importance": min(1.0, max(0.0, float(importance))),
                     "pinned": bool(pinned),
-                    "created_at": when,
+                    "created_at": when if self._postgres else when.isoformat(),
                     "embedding": _literal(vector),
                 },
             )
-            return cursor.first() is not None
+            return True
 
     def discard(self, operator_id: str) -> None:
         with self._engine.begin() as conn:
             conn.execute(
-                text("DELETE FROM ai.operator_fact WHERE operator_id = :operator_id"),
+                text(f"DELETE FROM {self._table} WHERE operator_id = :operator_id"),
                 {"operator_id": operator_id},
             )
 
@@ -190,18 +233,30 @@ class OperatorFacts:
         return [float(item) for item in values]
 
     def _touch(self, fact_ids: list[str], now: datetime) -> None:
+        stored = now if self._postgres else now.isoformat()
         with self._engine.begin() as conn:
             for fact_id in fact_ids:
                 conn.execute(
-                    text("UPDATE ai.operator_fact SET last_used_at = :now WHERE fact_id = :fact_id"),
-                    {"now": now, "fact_id": fact_id},
+                    text(f"UPDATE {self._table} SET last_used_at = :now WHERE fact_id = :fact_id"),
+                    {"now": stored, "fact_id": fact_id},
                 )
 
 
-def _score(cosine: float, row, now: datetime, half_life_days: float) -> float:
-    created = row["created_at"]
+def _when(value) -> datetime:
+    if isinstance(value, datetime):
+        created = value
+    else:
+        text_value = str(value)
+        if text_value.endswith("Z"):
+            text_value = text_value[:-1] + "+00:00"
+        created = datetime.fromisoformat(text_value)
     if created.tzinfo is None:
         created = created.replace(tzinfo=TZ)
+    return created
+
+
+def _score(cosine: float, row, now: datetime, half_life_days: float) -> float:
+    created = _when(row["created_at"])
     age_days = max(0.0, (now - created).total_seconds() / 86400)
     if row["pinned"] or half_life_days <= 0:
         decay = 1.0

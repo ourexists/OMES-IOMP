@@ -14,6 +14,7 @@ import com.ourexists.omes.device.model.EquipStateSnapshotDto;
 import com.ourexists.omes.device.model.EquipStateSnapshotPageQuery;
 import com.ourexists.omes.device.pojo.EquipStateSnapshot;
 import com.ourexists.omes.device.pojo.Workshop;
+import com.ourexists.omes.device.service.EquipRecordOnlineService;
 import com.ourexists.omes.device.service.EquipStateSnapshotService;
 import com.ourexists.omes.device.service.WorkshopService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,6 +33,9 @@ public class EquipStateSnapshotServiceImpl extends AbstractMyBatisPlusService<Eq
 
     @Autowired
     private WorkshopService workshopService;
+
+    @Autowired
+    private EquipRecordOnlineService equipRecordOnlineService;
 
     @Override
     public Page<EquipStateSnapshot> selectByPage(EquipStateSnapshotPageQuery dto) {
@@ -87,6 +91,10 @@ public class EquipStateSnapshotServiceImpl extends AbstractMyBatisPlusService<Eq
         }
         if (dto.getCountType() != null && dto.getCountType() == 1) {
             return this.baseMapper.countNumByTimeDay(dto);
+        }
+        // 2：每个 10 分钟桶内处于在线的设备数
+        if (dto.getCountType() != null && dto.getCountType() == 2) {
+            return equipRecordOnlineService.countOnlineNumByTime(dto);
         }
         return this.baseMapper.countNumByTime(dto);
     }

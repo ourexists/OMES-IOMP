@@ -190,9 +190,9 @@ sequenceDiagram
 
 ## 状态与配置
 
-会话标题、操作人、分析条件、对话原文、提纯事实和知识库文档列表写在 PostgreSQL，和对话线程同一个库。原文在 `checkpoints` 一组表，事实在 `ai.operator_fact`。连接读仓库 `config/ai.properties` 里的 `db_host`、`db_schema`、`db_username`、`db_password`。Ollama 地址、对话模型和向量模型读同一文件的 `ollama_base_url`、`ollama_chat_model`、`ollama_embed_model`，门户地址读 `portal_base_url`。导出的 Excel 等文件仍在本目录 `data/files`。
+AI 自己的表在库 `omes_ai`（`config/ai.properties` 的 `ai_db_name`）：知识库、会话、LangGraph checkpoint 和 `ai.operator_fact`。进程启动时如果这个库不存在，会用同一台 PostgreSQL 的账号连到维护库 `postgres` 建出来。不会把业务库 `omes` 里的旧表迁过去，也不会在业务库里建表。只读 SQL 仍查询业务库 `omes`（`db_schema`）。连接仍读 `db_host`、`db_username`、`db_password`。Ollama 地址、对话模型和向量模型先读同一文件的 `ollama_base_url`、`ollama_chat_model`、`ollama_embed_model`，门户地址读 `portal_base_url`。管理端「AI配置」写在业务库 `t_system_config`（`config_key=ai`）。下一轮对话或知识问答会用其中的非空项覆盖文件，数据库连接仍只认文件。导出的 Excel 等文件仍在本目录 `data/files`。
 
-知识库向量写在同一库的 `knowledge_chunk`，用 pgvector 做余弦检索。文档列表在 `knowledge_doc`，重启后还在。换了向量模型、维度对不上时，删掉 `knowledge_chunk` 再重新入库。
+知识库向量写在 `omes_ai` 的 `knowledge_chunk`，用 pgvector 做余弦检索。文档列表在 `knowledge_doc`，重启后还在。换了向量模型、维度对不上时，删掉 `omes_ai` 里的 `knowledge_chunk` 再重新入库。
 
 | 变量 | 用途 | 未设置时 |
 | --- | --- | --- |
@@ -203,12 +203,14 @@ sequenceDiagram
 | `portal_base_url` | 门户（Admin） | 文件未写时 `http://127.0.0.1:10010` |
 | `PORTAL_APIS_TSV` | 门户接口目录 | 本目录 `portal-apis.tsv` |
 | `OMES_INTERNAL_SERVICE_KEY` | 与 SAS、Admin 一致的内部密钥 | 与网关默认值相同 |
-| `AGENT_VECTOR_PROVIDER` | 知识库向量 | `postgres`；设为 `memory` 时只留在进程内存 |
+| `ai_db_name` | AI 库名。知识库、会话、checkpoint、操作人事实 | `omes_ai` |
+| `AI_SCORE_MIN` | 知识检索余弦相似度下限 | `0.35` |
+| `AGENT_VECTOR_PROVIDER` | 知识库向量 | `postgres`；设为 `memory` 时向量只留在进程内存，表仍在 AI 库 |
 | `AI_FACT_HALF_LIFE_DAYS` | 事实半衰期（天） | `30` |
 
 ## Docker
 
-镜像是 [docker/ai/Dockerfile](../docker/ai/Dockerfile)。`.\docker\docker.ps1 up` 会带上本服务。数据库主机、账号、Ollama 地址和门户地址读仓库 `config/ai.properties`（容器里是挂载的 `/config/ai.properties`），与 Admin、SAS 一样使用其中的 `db_host`，模型地址用 `ollama_base_url`，对话和向量模型用 `ollama_chat_model`、`ollama_embed_model`，门户用 `portal_base_url`。SAS 在 Compose 里把 `OMES_AI_URL` 设为 `http://ai:10012`。单独构建见 [docker 部署模块](../docker/README.md)。
+镜像是 [docker/ai/Dockerfile](../docker/ai/Dockerfile)。`.\docker\docker.ps1 up` 会带上本服务。数据库主机、账号、Ollama 地址和门户地址读仓库 `config/ai.properties`（容器里是挂载的 `/config/ai.properties`），与 Admin、SAS 一样使用其中的 `db_host`，模型地址用 `ollama_base_url`，对话和向量模型用 `ollama_chat_model`、`ollama_embed_model`，门户用 `portal_base_url`。Compose 只创建业务库 `omes`，不另起 Postgres。AI 进程在同一台数据库上自己创建 `omes_ai`。SAS 在 Compose 里把 `OMES_AI_URL` 设为 `http://ai:10012`。单独构建见 [docker 部署模块](../docker/README.md)。
 
 ## 启动
 

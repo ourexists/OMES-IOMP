@@ -69,6 +69,9 @@ class SessionStore:
     """shortcut: rows stay until delete. Java only expires the Redis cache, the database rows stay too."""
 
     def __init__(self, url: str):
+        from app.ai_db import guard_ai_url
+
+        guard_ai_url(url)
         self.path = ROOT / "data"
         self.path.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -298,9 +301,18 @@ class SessionMemory:
     """One LangGraph thread per chat. The session table keeps the title and the operator."""
 
     def __init__(self, conninfo: str):
-        self._context = PostgresSaver.from_conn_string(conninfo)
-        self._saver = self._context.__enter__()
-        self._saver.setup()
+        from app.ai_db import guard_ai_url
+
+        guard_ai_url(conninfo)
+        self._context = None
+        if str(conninfo).startswith("postgresql"):
+            self._context = PostgresSaver.from_conn_string(conninfo)
+            self._saver = self._context.__enter__()
+            self._saver.setup()
+        else:
+            from langgraph.checkpoint.memory import MemorySaver
+
+            self._saver = MemorySaver()
         graph = StateGraph(_ThreadState)
         graph.add_node("keep", lambda state: {})
         graph.add_edge(START, "keep")
@@ -308,7 +320,8 @@ class SessionMemory:
         self._graph = graph.compile(checkpointer=self._saver)
 
     def close(self) -> None:
-        self._context.__exit__(None, None, None)
+        if self._context is not None:
+            self._context.__exit__(None, None, None)
 
     def messages(self, session_id: str) -> list:
         snapshot = self._graph.get_state(_config(session_id))

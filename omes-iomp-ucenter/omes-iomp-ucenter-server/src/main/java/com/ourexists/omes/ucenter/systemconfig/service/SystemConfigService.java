@@ -14,4 +14,8 @@ public interface SystemConfigService extends IMyBatisPlusService<SystemConfig> {
     void saveAppConfig(SystemConfigDto dto);
 
     String getBaiduMapAk();
+
+    SystemConfigDto getAiConfig();
+
+    void saveAiConfig(SystemConfigDto dto);
 }

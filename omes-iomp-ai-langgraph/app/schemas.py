@@ -78,6 +78,9 @@ class KnowledgeDocument(BaseModel):
     chunkCount: int
     createdAt: int
     preview: str | None = None
+    status: str = "published"
+    version: int = 1
+    visibility: str = "tenant"
 
 
 class DocumentList(BaseModel):
@@ -95,8 +98,12 @@ class AskRequest(BaseModel):
 
 
 class KnowledgeHit(BaseModel):
+    chunkId: str | None = None
     docId: str | None = None
     title: str | None = None
+    version: int | None = None
+    pageNo: int | None = None
+    paraNo: int | None = None
     text: str = ""
     score: float = 0
 
@@ -104,6 +111,7 @@ class KnowledgeHit(BaseModel):
 class AskResult(BaseModel):
     answer: str = ""
     references: list[KnowledgeHit] = Field(default_factory=list)
+    abstained: bool = False
 
 
 class ExtractResult(BaseModel):

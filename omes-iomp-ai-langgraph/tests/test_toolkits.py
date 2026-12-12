@@ -40,6 +40,11 @@ def test_sql_stays_a_single_read():
     except BusinessError as ex:
         assert "不能查询" in str(ex)
     try:
+        validate_select("select question from knowledge_audit")
+        raise AssertionError("audit rows should be rejected")
+    except BusinessError as ex:
+        assert "不能查询" in str(ex)
+    try:
         validate_select("select body from ai.operator_fact")
         raise AssertionError("operator facts should be rejected")
     except BusinessError as ex:

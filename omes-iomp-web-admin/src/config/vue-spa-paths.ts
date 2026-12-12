@@ -54,6 +54,7 @@ export const VUE_SPA_VIEW_PATHS = [
   '/view/mps_queue',
   '/view/im_desk',
   '/view/system_config',
+  '/view/ai_system_config',
   '/view/ai_chat',
   '/view/ai_knowledge',
 ] as const

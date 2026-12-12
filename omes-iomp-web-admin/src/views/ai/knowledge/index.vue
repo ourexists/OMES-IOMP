@@ -113,6 +113,16 @@ function scoreText(score?: number) {
   return `${Math.round(Math.min(score, 1) * 100)}%`
 }
 
+function hitPlace(hit: KnowledgeHit) {
+  if (hit.pageNo) {
+    return t('aiPage.hitPage', { page: hit.pageNo })
+  }
+  if (hit.paraNo) {
+    return t('aiPage.hitPara', { para: hit.paraNo })
+  }
+  return ''
+}
+
 async function load() {
   loading.value = true
   try {
@@ -234,7 +244,7 @@ async function onAsk() {
   try {
     const result = await askAiKnowledge(text, topK.value || undefined)
     answer.value = result.answer || ''
-    hits.value = result.references || []
+    hits.value = result.abstained ? [] : (result.references || [])
   } catch {
     // 请求层已提示
   } finally {
@@ -286,6 +296,10 @@ onMounted(load)
               <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'title'">
                   <div class="ai-kb__doc-title">{{ record.title }}</div>
+                  <div class="ai-kb__doc-meta">
+                    {{ t('aiPage.docVersion', { version: record.version || 1 }) }}
+                    · {{ record.visibility === 'private' ? t('aiPage.visibilityPrivate') : t('aiPage.visibilityTenant') }}
+                  </div>
                   <div v-if="record.preview" class="ai-kb__doc-preview">{{ record.preview }}</div>
                 </template>
                 <template v-else-if="column.key === 'category'">
@@ -386,11 +400,15 @@ onMounted(load)
           <div v-if="hits.length || answer" class="ai-kb__result">
             <h4>{{ t('aiPage.hits') }}</h4>
             <p v-if="!hits.length" class="ai-kb__hint">{{ t('aiPage.noHit') }}</p>
-            <article v-for="(hit, index) in hits" :key="`${hit.docId || 'hit'}-${index}`" class="ai-kb__hit">
+            <article v-for="(hit, index) in hits" :key="`${hit.chunkId || hit.docId || 'hit'}-${index}`" class="ai-kb__hit">
               <header>
                 <strong>{{ hit.title || t('aiPage.libraryTitle') }}</strong>
                 <span v-if="scoreText(hit.score)">{{ scoreText(hit.score) }}</span>
               </header>
+              <p v-if="hitPlace(hit) || hit.chunkId" class="ai-kb__hit-where">
+                <span v-if="hitPlace(hit)">{{ hitPlace(hit) }}</span>
+                <span v-if="hit.chunkId">{{ t('aiPage.hitChunk', { id: hit.chunkId }) }}</span>
+              </p>
               <p>{{ hit.text }}</p>
             </article>
             <h4>{{ t('aiPage.answer') }}</h4>
@@ -639,6 +657,13 @@ onMounted(load)
   line-height: 1.4;
 }
 
+.ai-kb__doc-meta {
+  margin-top: 2px;
+  color: var(--omes-color-text-tertiary, #616161);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .ai-kb__doc-preview {
   margin-top: 2px;
   color: var(--omes-color-text-tertiary, #616161);
@@ -688,6 +713,16 @@ onMounted(load)
   flex-shrink: 0;
   color: var(--omes-color-primary, #0078d4);
   font-size: 12px;
+}
+
+.ai-kb__hit-where {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 6px;
+  color: var(--omes-color-text-tertiary, #616161);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .ai-kb__hit p,

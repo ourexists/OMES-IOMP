@@ -6,7 +6,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.chart import append_charts, chart_file, render_chart, reset_charts
-from app.config import Settings
+from tests.support import isolated_settings
 from app.agents import Orchestrator
 from app.knowledge import KnowledgeBase
 from app.portal import PortalClient
@@ -72,11 +72,7 @@ def test_agent_answer_carries_the_chart_file(tmp_path):
         def invoke(self, state):
             return {"messages": list(state["messages"]) + [AIMessage(content="如图")]}
 
-    settings = Settings(
-        vector_provider="memory",
-        base_url="http://127.0.0.1:9/v1",
-        internal_key="",
-    )
+    settings = isolated_settings(tmp_path)
     orchestrator = Orchestrator(
         object(),
         PortalClient("http://127.0.0.1:9"),

@@ -23,6 +23,7 @@ _BANNED = {
     "file_object",
     "knowledge_doc",
     "knowledge_chunk",
+    "knowledge_audit",
     "operator_fact",
     "ai",
 }
@@ -34,6 +35,8 @@ def app_engine(url: str):
     if url.startswith("postgresql://"):
         url = "postgresql+psycopg://" + url[len("postgresql://"):]
         return create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 5})
+    if url.startswith("sqlite"):
+        return create_engine(url, pool_pre_ping=True, connect_args={"check_same_thread": False})
     return create_engine(url, pool_pre_ping=True)
 
 

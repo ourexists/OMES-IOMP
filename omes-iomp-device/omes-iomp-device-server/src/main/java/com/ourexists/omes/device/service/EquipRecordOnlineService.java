@@ -11,6 +11,8 @@ import com.ourexists.omes.device.model.EquipRecordCountQuery;
 import com.ourexists.omes.device.model.EquipRecordOnlineDto;
 import com.ourexists.omes.device.model.EquipRecordOnlinePageQuery;
 import com.ourexists.omes.device.model.EquipRecordOnlineVo;
+import com.ourexists.omes.device.model.EquipStateSnapshotCountDto;
+import com.ourexists.omes.device.model.EquipStateSnapshotCountQuery;
 import com.ourexists.omes.device.pojo.EquipRecordOnline;
 
 import java.util.List;
@@ -31,4 +33,6 @@ public interface EquipRecordOnlineService extends IMyBatisPlusService<EquipRecor
     void addBatch(List<EquipRecordOnlineDto> dtos);
 
     List<EquipRecordOnlineVo> countMerging(EquipRealtime equipRealtime, EquipRecordCountQuery query);
+
+    List<EquipStateSnapshotCountDto> countOnlineNumByTime(EquipStateSnapshotCountQuery query);
 }

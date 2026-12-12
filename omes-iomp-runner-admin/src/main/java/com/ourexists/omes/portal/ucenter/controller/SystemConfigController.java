@@ -35,4 +35,16 @@ public class SystemConfigController {
     public JsonResponseEntity<Boolean> save(@Validated @RequestBody SystemConfigDto dto) {
         return systemConfigFeign.saveAppConfig(dto);
     }
+
+    @Operation(summary = "获取 AI 配置（不含数据库连接）")
+    @GetMapping("/ai")
+    public JsonResponseEntity<SystemConfigDto> ai() {
+        return systemConfigFeign.getAiConfig();
+    }
+
+    @Operation(summary = "保存 AI 配置（不含数据库连接）")
+    @PostMapping("/ai")
+    public JsonResponseEntity<Boolean> saveAi(@Validated @RequestBody SystemConfigDto dto) {
+        return systemConfigFeign.saveAiConfig(dto);
+    }
 }

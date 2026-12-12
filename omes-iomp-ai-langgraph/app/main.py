@@ -6,13 +6,15 @@ from contextlib import contextmanager
 from fastapi import Body, FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from app.ai_db import connect_ai
 from app.chat import ChatService
 from app.chat.copilot import register_copilot
 from app.config import Settings, ollama_host
-from app.context import current_operator, operator_from_header, pop, push
+from app.context import bind_request, current_operator, pop
 from app.errors import BusinessError
 from app.knowledge import KnowledgeBase, read_file, title_of
 from app.portal import PortalClient
+from app.runtime_config import apply_runtime
 from app.schemas import (
     AGENT,
     KNOWLEDGE,
@@ -77,7 +79,7 @@ def _stream(request: Request, settings: Settings, producer):
         try:
             if settings.internal_key and request.headers.get("x-omes-internal-key") != settings.internal_key:
                 raise BusinessError("invalid internal service key", 405)
-            tokens = push(request.headers, operator_from_header(request.headers.get("x-route-era-user")))
+            tokens = bind_request(request.headers)
             for chunk in producer():
                 loop.call_soon_threadsafe(queue.put_nowait, chunk)
         except Exception as ex:
@@ -120,7 +122,7 @@ def create_app(
         knowledge = knowledge or KnowledgeBase(settings, model)
         chat = ChatService(
             settings,
-            SessionStore(settings.postgres_uri),
+            SessionStore(connect_ai(settings)),
             Orchestrator(model, PortalClient(settings.portal_base_url), knowledge, settings.portal_tsv),
         )
     elif knowledge is None:
@@ -150,7 +152,7 @@ def create_app(
     def bound(request: Request):
         if settings.internal_key and request.headers.get("x-omes-internal-key") != settings.internal_key:
             raise BusinessError("invalid internal service key", 405)
-        tokens = push(request.headers, operator_from_header(request.headers.get("x-route-era-user")))
+        tokens = bind_request(request.headers)
         try:
             yield
         finally:
@@ -270,6 +272,8 @@ def create_app(
     )
     def ask(request: Request, body: AskRequest):
         with bound(request):
+            current_operator()
+            apply_runtime(settings, getattr(chat, "orchestrator", None), knowledge, getattr(chat, "facts", None))
             question = str(body.question or "")
             if not question.strip():
                 raise BusinessError("问题不能为空")
@@ -284,6 +288,7 @@ def create_app(
     async def extract(request: Request, file: UploadFile = File(...)):
         data = await file.read()
         with bound(request):
+            current_operator()
             return ok({"text": read_file(file.filename, data), "title": title_of(file.filename)})
 
     @app.post(
@@ -295,6 +300,7 @@ def create_app(
     def ingest(request: Request, body: IngestRequest):
         with bound(request):
             current_operator()
+            apply_runtime(settings, getattr(chat, "orchestrator", None), knowledge, getattr(chat, "facts", None))
             return ok({"ingested": knowledge.ingest(body.model_dump()), "provider": knowledge.provider_summary()})
 
     register_copilot(app, chat, lambda request, producer: _stream(request, settings, producer), bound)

@@ -42,4 +42,19 @@ public class SystemConfigViewer implements SystemConfigFeign {
     public JsonResponseEntity<String> getBaiduMapAk() {
         return JsonResponseEntity.success(systemConfigService.getBaiduMapAk());
     }
+
+    @Override
+    @Operation(summary = "获取 AI 配置")
+    @GetMapping("/getAiConfig")
+    public JsonResponseEntity<SystemConfigDto> getAiConfig() {
+        return JsonResponseEntity.success(systemConfigService.getAiConfig());
+    }
+
+    @Override
+    @Operation(summary = "保存 AI 配置")
+    @PostMapping("/saveAiConfig")
+    public JsonResponseEntity<Boolean> saveAiConfig(@Validated @RequestBody SystemConfigDto dto) {
+        systemConfigService.saveAiConfig(dto);
+        return JsonResponseEntity.success(true);
+    }
 }
