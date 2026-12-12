@@ -169,4 +169,14 @@ public class EquipRecordOnlineServiceImpl extends AbstractMyBatisPlusService<Equ
     public List<EquipStateSnapshotCountDto> countOnlineNumByTime(EquipStateSnapshotCountQuery query) {
         return this.baseMapper.countOnlineNumByTime(query);
     }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void rebuildOnlineBucketCount(Date startDate, Date endDate) {
+        this.baseMapper.localWorkMemForOnlineBucket();
+        this.baseMapper.localJitOffForOnlineBucket();
+        this.baseMapper.localCustomPlanForOnlineBucket();
+        this.baseMapper.deleteOnlineBucketCount(startDate, endDate);
+        this.baseMapper.insertOnlineBucketCount(startDate, endDate);
+    }
 }

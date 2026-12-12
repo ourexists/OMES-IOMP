@@ -1121,6 +1121,8 @@ COMMENT ON TABLE "public"."t_equip_record_run" IS '设备运行表';
 -- ----------------------------
 -- Table structure for t_equip_state_snapshot
 -- ----------------------------
+DROP MATERIALIZED VIEW IF EXISTS "public"."cagg_equip_state_day";
+DROP TABLE IF EXISTS "public"."t_equip_online_10min_count";
 DROP TABLE IF EXISTS "public"."t_equip_state_snapshot";
 CREATE TABLE "public"."t_equip_state_snapshot" (
   "id" varchar(20) COLLATE "pg_catalog"."default" NOT NULL,
@@ -2143,6 +2145,9 @@ CREATE INDEX IF NOT EXISTS idx_t_equip_collect_sn_time ON public.t_equip_collect
 CREATE INDEX IF NOT EXISTS idx_t_workshop_collect_workshop_time ON public.t_workshop_collect (workshop_id, time DESC);
 CREATE INDEX IF NOT EXISTS idx_t_equip_record_online_sn_start ON public.t_equip_record_online (sn, start_time DESC);
 CREATE INDEX IF NOT EXISTS idx_t_equip_record_online_sn_event ON public.t_equip_record_online (sn, event_id);
+CREATE INDEX IF NOT EXISTS idx_t_equip_record_online_state1_span ON public.t_equip_record_online (start_time, end_time, sn) WHERE state = 1;
+CREATE INDEX IF NOT EXISTS idx_t_equip_record_online_open_state1 ON public.t_equip_record_online (start_time, sn) WHERE state = 1 AND end_time IS NULL;
+CREATE INDEX IF NOT EXISTS idx_t_equip_record_online_long_state1 ON public.t_equip_record_online (end_time, start_time, sn) WHERE state = 1 AND end_time IS NOT NULL AND end_time > start_time + interval '10 minutes';
 CREATE INDEX IF NOT EXISTS idx_t_equip_record_run_sn_start ON public.t_equip_record_run (sn, start_time DESC);
 CREATE INDEX IF NOT EXISTS idx_t_equip_record_run_sn_event ON public.t_equip_record_run (sn, event_id);
 CREATE INDEX IF NOT EXISTS idx_t_equip_record_alarm_sn_start ON public.t_equip_record_alarm (sn, start_time DESC);
@@ -2159,3 +2164,34 @@ SELECT add_compression_policy('public.t_workshop_collect', INTERVAL '7 days', if
 SELECT add_compression_policy('public.t_equip_record_online', INTERVAL '7 days', if_not_exists => TRUE);
 SELECT add_compression_policy('public.t_equip_record_run', INTERVAL '7 days', if_not_exists => TRUE);
 SELECT add_compression_policy('public.t_equip_record_alarm', INTERVAL '7 days', if_not_exists => TRUE);
+
+-- 首页今日在线：后台按 10 分钟汇总，查询不再扫描在线区间
+CREATE TABLE IF NOT EXISTS public.t_equip_online_10min_count (
+  bucket timestamp(6) NOT NULL,
+  workshop_code varchar(50) NOT NULL DEFAULT '',
+  num integer NOT NULL,
+  PRIMARY KEY (bucket, workshop_code)
+);
+COMMENT ON TABLE public.t_equip_online_10min_count IS '首页今日在线：每 10 分钟、每个场景的在线设备数';
+
+-- 近 7 日在线趋势：每台设备每天一行，查询不再扫描 30 秒快照
+CREATE MATERIALIZED VIEW IF NOT EXISTS cagg_equip_state_day
+WITH (timescaledb.continuous) AS
+SELECT
+  time_bucket(INTERVAL '1 day', time) AS bucket,
+  sn,
+  max(online_state) AS online_state,
+  bool_or(online_state = 0) AS online_off,
+  max(run_state) AS run_state,
+  bool_or(run_state = 0) AS run_off,
+  max(alarm_state) AS alarm_state,
+  bool_or(alarm_state = 0) AS alarm_off
+FROM t_equip_state_snapshot
+GROUP BY time_bucket(INTERVAL '1 day', time), sn
+WITH NO DATA;
+ALTER MATERIALIZED VIEW cagg_equip_state_day SET (timescaledb.materialized_only = true);
+SELECT add_continuous_aggregate_policy('cagg_equip_state_day',
+  start_offset => INTERVAL '8 days',
+  end_offset => INTERVAL '1 minute',
+  schedule_interval => INTERVAL '1 minute',
+  if_not_exists => TRUE);

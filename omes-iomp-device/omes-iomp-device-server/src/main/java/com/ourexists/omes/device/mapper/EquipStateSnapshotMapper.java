@@ -85,8 +85,9 @@ public interface EquipStateSnapshotMapper extends BaseMapper<EquipStateSnapshot>
     List<EquipStateSnapshotCountDto> countNumByTime(EquipStateSnapshotCountQuery dto);
 
     /**
-     * 按天统计。time_bucket 走 hypertable 分块；缺的天数补 0。
-     * 统计的是当天出现过该状态的设备数，不再按最大时间回表自连接。
+     * 按天统计当天出现过该状态的设备数。读连续聚合 cagg_equip_state_day（每设备每天一行），
+     * 不再扫描原始快照。缺的天数补 0。
+     * online/run/alarm = 1 表示当天最大值达到 1；= 0 表示当天至少有一条该状态为 0。
      */
     @Select("<script>" +
             "<choose>" +
@@ -97,19 +98,29 @@ public interface EquipStateSnapshotMapper extends BaseMapper<EquipStateSnapshot>
             "time_bucket('1 day', CAST(#{endDate} AS timestamp)), " +
             "interval '1 day') AS d(bucket) " +
             "LEFT JOIN (" +
-            "SELECT time_bucket('1 day', a.time) AS bucket, COUNT(DISTINCT a.sn) AS num " +
-            "FROM t_equip_state_snapshot a " +
+            "SELECT a.bucket AS bucket, COUNT(*)::int AS num " +
+            "FROM cagg_equip_state_day a " +
             "<where>" +
-            "<if test='runState!=null'>" +
+            "a.bucket &gt;= time_bucket('1 day', CAST(#{startDate} AS timestamp)) " +
+            "and a.bucket &lt;= time_bucket('1 day', CAST(#{endDate} AS timestamp)) " +
+            "<if test='runState != null and runState == 0'>" +
+            "and a.run_off " +
+            "</if>" +
+            "<if test='runState != null and runState != 0'>" +
             "and a.run_state = #{runState} " +
             "</if>" +
-            "<if test='alarmState!=null'>" +
+            "<if test='alarmState != null and alarmState == 0'>" +
+            "and a.alarm_off " +
+            "</if>" +
+            "<if test='alarmState != null and alarmState != 0'>" +
             "and a.alarm_state = #{alarmState} " +
             "</if>" +
-            "<if test='onlineState!=null'>" +
+            "<if test='onlineState != null and onlineState == 0'>" +
+            "and a.online_off " +
+            "</if>" +
+            "<if test='onlineState != null and onlineState != 0'>" +
             "and a.online_state = #{onlineState} " +
             "</if>" +
-            "and a.time between #{startDate} and #{endDate} " +
             "<if test='workshopCodes!=null and workshopCodes.size>0'>" +
             "and a.sn in (select self_code from t_equip where workshop_code in " +
             "<foreach collection='workshopCodes' item='code' open='(' close=')' separator=','>" +
@@ -117,21 +128,30 @@ public interface EquipStateSnapshotMapper extends BaseMapper<EquipStateSnapshot>
             "</foreach>) " +
             "</if>" +
             "</where>" +
-            "GROUP BY 1" +
+            "GROUP BY a.bucket" +
             ") c ON c.bucket = d.bucket " +
             "ORDER BY d.bucket" +
             "</when>" +
             "<otherwise>" +
-            "SELECT COUNT(DISTINCT a.sn) AS num, time_bucket('1 day', a.time) AS time " +
-            "FROM t_equip_state_snapshot a " +
+            "SELECT COUNT(*)::int AS num, a.bucket AS time " +
+            "FROM cagg_equip_state_day a " +
             "<where>" +
-            "<if test='runState!=null'>" +
+            "<if test='runState != null and runState == 0'>" +
+            "and a.run_off " +
+            "</if>" +
+            "<if test='runState != null and runState != 0'>" +
             "and a.run_state = #{runState} " +
             "</if>" +
-            "<if test='alarmState!=null'>" +
+            "<if test='alarmState != null and alarmState == 0'>" +
+            "and a.alarm_off " +
+            "</if>" +
+            "<if test='alarmState != null and alarmState != 0'>" +
             "and a.alarm_state = #{alarmState} " +
             "</if>" +
-            "<if test='onlineState!=null'>" +
+            "<if test='onlineState != null and onlineState == 0'>" +
+            "and a.online_off " +
+            "</if>" +
+            "<if test='onlineState != null and onlineState != 0'>" +
             "and a.online_state = #{onlineState} " +
             "</if>" +
             "<if test='workshopCodes!=null and workshopCodes.size>0'>" +
@@ -141,7 +161,7 @@ public interface EquipStateSnapshotMapper extends BaseMapper<EquipStateSnapshot>
             "</foreach>) " +
             "</if>" +
             "</where>" +
-            "GROUP BY 2 ORDER BY 2" +
+            "GROUP BY a.bucket ORDER BY a.bucket" +
             "</otherwise>" +
             "</choose>" +
             "</script>")

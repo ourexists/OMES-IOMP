@@ -52,6 +52,9 @@ let trendChart: echarts.ECharts | null = null
 let resizeObserver: ResizeObserver | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
+let freshAlarmTimer: ReturnType<typeof setTimeout> | null = null
+let alarmLock = false
+let alarmKey = ''
 
 const selectedWorkshop = ref<WorkshopNode | null>(null)
 const countLoading = ref(false)
@@ -66,6 +69,7 @@ const todayData = ref<TrendPoint[]>([])
 const weekData = ref<TrendPoint[]>([])
 const alarmData = ref<AlarmMessageRecord[]>([])
 const alarmTotal = ref(0)
+const freshAlarmIds = ref<string[]>([])
 const clockDate = ref('')
 const clockTime = ref('')
 
@@ -452,22 +456,75 @@ async function loadTrend(silent = false) {
   }
 }
 
-async function loadAlarms() {
-  alarmLoading.value = true
+function alarmRecordKey(list: AlarmMessageRecord[], total: number) {
+  return `${total}|${list
+    .map((item) => [item.id, item.readStatus ?? '', item.title ?? '', item.context ?? '', item.createdTime ?? ''].join('\u001f'))
+    .join('\u001e')}`
+}
+
+function applyAlarmPage(records: AlarmMessageRecord[], total: number) {
+  const nextKey = alarmRecordKey(records, total)
+  if (nextKey === alarmKey) {
+    return
+  }
+  const hadRows = alarmData.value.length > 0
+  const known = new Map(alarmData.value.map((item) => [item.id, item]))
+  const arrived: string[] = []
+  alarmData.value = records.map((record) => {
+    const current = known.get(record.id)
+    if (!current) {
+      if (hadRows) {
+        arrived.push(record.id)
+      }
+      return record
+    }
+    current.readStatus = record.readStatus
+    current.title = record.title
+    current.context = record.context
+    current.createdTime = record.createdTime
+    return current
+  })
+  alarmTotal.value = total
+  alarmKey = nextKey
+  if (!arrived.length) {
+    return
+  }
+  freshAlarmIds.value = arrived
+  if (freshAlarmTimer) {
+    clearTimeout(freshAlarmTimer)
+  }
+  freshAlarmTimer = setTimeout(() => {
+    freshAlarmIds.value = []
+    freshAlarmTimer = null
+  }, 700)
+}
+
+async function loadAlarms(silent = false) {
+  if (alarmLock) {
+    return
+  }
+  alarmLock = true
+  if (!silent) {
+    alarmLoading.value = true
+  }
   try {
     const result = await fetchAlarmMessagePage(1, ALARM_PAGE_SIZE)
-    alarmData.value = result?.records ?? []
-    alarmTotal.value = result?.total ?? 0
+    applyAlarmPage(result?.records ?? [], result?.total ?? 0)
   } catch {
-    message.error(t('overviewPage.loadAlarmFailed'))
+    if (!silent) {
+      message.error(t('overviewPage.loadAlarmFailed'))
+    }
   } finally {
-    alarmLoading.value = false
+    alarmLock = false
+    if (!silent) {
+      alarmLoading.value = false
+    }
   }
 }
 
 async function refreshAll(options: { silent?: boolean } = {}) {
   const silent = options.silent === true
-  await Promise.all([loadCounts(silent), loadToday(silent), loadTrend(silent), loadAlarms()])
+  await Promise.all([loadCounts(silent), loadToday(silent), loadTrend(silent), loadAlarms(silent)])
 }
 
 function onWorkshopChange() {
@@ -500,10 +557,14 @@ async function onMarkRead(record: AlarmMessageRecord) {
   if (!record.id || record.readStatus !== 0) {
     return
   }
+  record.readStatus = 1
   try {
     await markAlarmMessageRead(record.id)
-    await loadAlarms()
+    record.readStatus = 1
+    alarmKey = alarmRecordKey(alarmData.value, alarmTotal.value)
   } catch {
+    record.readStatus = 0
+    alarmKey = alarmRecordKey(alarmData.value, alarmTotal.value)
     message.error(t('overviewPage.markReadFailed'))
   }
 }
@@ -563,6 +624,10 @@ onUnmounted(() => {
   if (clockTimer) {
     clearInterval(clockTimer)
     clockTimer = null
+  }
+  if (freshAlarmTimer) {
+    clearTimeout(freshAlarmTimer)
+    freshAlarmTimer = null
   }
   document.removeEventListener('visibilitychange', onVisibilityChange)
   resizeObserver?.disconnect()
@@ -710,7 +775,7 @@ onUnmounted(() => {
                 v-for="item in alarmData"
                 :key="item.id"
                 class="overview-alarm__item"
-                :class="{ 'is-unread': item.readStatus === 0 }"
+                :class="{ 'is-unread': item.readStatus === 0, 'is-fresh': freshAlarmIds.includes(item.id) }"
               >
                 <AlertOutlined />
                 <time>{{ formatAlarmTime(item) }}</time>

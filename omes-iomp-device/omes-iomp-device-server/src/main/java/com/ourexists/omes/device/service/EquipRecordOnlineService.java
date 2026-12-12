@@ -15,6 +15,7 @@ import com.ourexists.omes.device.model.EquipStateSnapshotCountDto;
 import com.ourexists.omes.device.model.EquipStateSnapshotCountQuery;
 import com.ourexists.omes.device.pojo.EquipRecordOnline;
 
+import java.util.Date;
 import java.util.List;
 
 /**
@@ -35,4 +36,9 @@ public interface EquipRecordOnlineService extends IMyBatisPlusService<EquipRecor
     List<EquipRecordOnlineVo> countMerging(EquipRealtime equipRealtime, EquipRecordCountQuery query);
 
     List<EquipStateSnapshotCountDto> countOnlineNumByTime(EquipStateSnapshotCountQuery query);
+
+    /**
+     * 重算 [startDate, endDate] 内每 10 分钟的在线设备数，写入 t_equip_online_10min_count。
+     */
+    void rebuildOnlineBucketCount(Date startDate, Date endDate);
 }
